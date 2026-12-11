@@ -32,7 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
-import com.example.avatar.AvatarViewport
+import com.example.avatar.CartoonAvatar2D
 import com.example.model.AssistantPersonality
 import com.example.model.AvatarAppearanceConfig
 import com.example.model.AvatarEyeColor
@@ -64,7 +64,7 @@ fun AvatarStudioScreen(
                 .fillMaxSize()
                 .background(theme.bgTop)
         ) {
-            AvatarViewport(
+            CartoonAvatar2D(
                 avatarState = avatarState,
                 lipSyncLevel = lipSyncLevel,
                 appearance = config,
@@ -89,9 +89,9 @@ fun AvatarStudioScreen(
                 Icon(Icons.Default.Face, contentDescription = null, tint = theme.primaryNeon)
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
-                    Text("3D Female AI Avatar Studio", style = MaterialTheme.typography.titleLarge)
+                    Text("2D Cartoon Female AI Avatar Studio", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "Real OpenGL ES 3.0 glTF/GLB Mesh • Drag Rotate • Pinch Zoom • Tap to Greet",
+                        "Animated Vector Character • Eye Blink & Gaze • Lip-Sync • Drag Parallax • Tap to Greet",
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.primaryNeon
                     )
@@ -101,11 +101,11 @@ fun AvatarStudioScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(330.dp)
+                    .height(320.dp)
                     .clip(MaterialTheme.shapes.medium)
                     .background(theme.bgTop.copy(alpha = 0.6f))
             ) {
-                AvatarViewport(
+                CartoonAvatar2D(
                     avatarState = avatarState,
                     lipSyncLevel = lipSyncLevel,
                     appearance = config,
@@ -118,7 +118,7 @@ fun AvatarStudioScreen(
         }
 
         NeonGlassCard {
-            Text("Avatar Activity State Preview", style = MaterialTheme.typography.titleMedium)
+            Text("Avatar Expression Preview", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(6.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -135,10 +135,10 @@ fun AvatarStudioScreen(
         }
 
         NeonGlassCard {
-            Text("Appearance & Rendering Quality", style = MaterialTheme.typography.titleMedium)
+            Text("Cartoon Appearance & Animation Detail", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text("3D Rendering Quality", style = MaterialTheme.typography.labelMedium)
+            Text("Animation Detail", style = MaterialTheme.typography.labelMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AvatarQualityMode.entries.forEach { q ->
                     FilterChip(
@@ -186,7 +186,7 @@ fun AvatarStudioScreen(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Text("Holographic Intensity: ${(config.hologramIntensity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+            Text("Aura Glow Intensity: ${(config.hologramIntensity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
             Slider(
                 value = config.hologramIntensity,
                 onValueChange = { onUpdateConfig(config.copy(hologramIntensity = it)) },
@@ -198,7 +198,7 @@ fun AvatarStudioScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Holographic Aura Backdrop", style = MaterialTheme.typography.bodyMedium)
+                Text("Animated Neon Aura Halo", style = MaterialTheme.typography.bodyMedium)
                 Switch(
                     checked = config.showBackdropAura,
                     onCheckedChange = { onUpdateConfig(config.copy(showBackdropAura = it)) }
@@ -224,5 +224,7 @@ fun AvatarStudioScreen(
             Spacer(modifier = Modifier.height(6.dp))
             Text(personality.description, style = MaterialTheme.typography.bodySmall)
         }
+
+        Spacer(modifier = Modifier.height(72.dp))
     }
 }

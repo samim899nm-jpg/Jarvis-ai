@@ -28,12 +28,14 @@ data class ActionLogEntity(
 @Entity(tableName = "conversation_messages")
 data class ConversationMessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val sessionId: Long = 0L,
+    val subject: String = "General",
     val timestamp: Long = System.currentTimeMillis(),
     val role: String, // "user" | "assistant" | "system"
     val content: String,
     val languageCode: String = "en",
-    val providerName: String = "Local",
-    val modelName: String = "",
+    val providerName: String = "Gemini",
+    val modelName: String = "gemini-4-hydrogen",
     val hasImageAttachment: Boolean = false
 )
 
@@ -54,6 +56,15 @@ data class ProjectFileEntity(
     val content: String,
     val previousContent: String = "",
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "usage_sessions")
+data class UsageSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val startedAtMs: Long,
+    val durationMs: Long,
+    val requestCount: Int,
+    val subject: String = "General"
 )
 
 @Dao
@@ -107,20 +118,34 @@ interface CodingProjectDao {
     suspend fun deleteProjectFiles(projectId: Long)
 }
 
+@Dao
+interface UsageSessionDao {
+    @Query("SELECT * FROM usage_sessions ORDER BY startedAtMs ASC")
+    fun observeAll(): Flow<List<UsageSessionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(session: UsageSessionEntity): Long
+
+    @Query("DELETE FROM usage_sessions")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         ActionLogEntity::class,
         ConversationMessageEntity::class,
         CodingProjectEntity::class,
-        ProjectFileEntity::class
+        ProjectFileEntity::class,
+        UsageSessionEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class JarvisDatabase : RoomDatabase() {
     abstract fun actionLogDao(): ActionLogDao
     abstract fun conversationDao(): ConversationDao
     abstract fun codingProjectDao(): CodingProjectDao
+    abstract fun usageSessionDao(): UsageSessionDao
 
     companion object {
         @Volatile

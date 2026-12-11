@@ -1,11 +1,11 @@
 package com.example
 
-import com.example.avatar.GlbModelLoader
+import com.example.ai.SpeechCleaner
+import com.example.ai.SpeedMode
 import com.example.coding.CodingStudioEngine
 import com.example.coding.StudioLanguage
 import com.example.model.AssistantLanguage
 import com.example.model.AssistantPersonality
-import com.example.security.SecureApiKeyStore
 import com.example.ui.components.ParticlePreset
 import com.example.ui.theme.JarvisThemeCatalog
 import org.junit.Assert.assertEquals
@@ -13,8 +13,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.zip.ZipInputStream
 
 class JarvisV2ModulesTest {
@@ -60,31 +58,21 @@ class JarvisV2ModulesTest {
     }
 
     @Test
-    fun apiKeyMasking_neverExposesFullKey() {
-        val sampleKey = "sk-or-v1-1234567890abcdef9876"
-        val masked = SecureApiKeyStore.maskApiKey(sampleKey)
-        assertFalse(masked.contains("1234567890"))
-        assertTrue(masked.startsWith("sk-o"))
-        assertTrue(masked.endsWith("9876"))
-        assertEquals("", SecureApiKeyStore.maskApiKey("   "))
+    fun speechCleaner_stripsMarkdownAndCodeBlocks() {
+        val raw = "**Hello!** Check ```kotlin\nfun test() {}\n``` and `val x = 1` #heading"
+        val cleaned = SpeechCleaner.forSpeech(raw)
+        assertFalse(cleaned.contains("**"))
+        assertFalse(cleaned.contains("fun test()"))
+        assertFalse(cleaned.contains("`"))
+        assertTrue(cleaned.contains("Hello!"))
     }
 
     @Test
-    fun glbHeaderParser_validatesBinaryHeader() {
-        val buf = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putInt(GlbModelLoader.GLB_MAGIC)
-        buf.putInt(2)
-        buf.putInt(32)
-        buf.putInt(4)
-        buf.putInt(0x4E4F534A) // JSON
-        buf.putInt(0)
-        buf.putInt(0)
-        buf.putInt(0)
-
-        val info = GlbModelLoader.parseHeader(buf.array())
-        assertEquals(GlbModelLoader.GLB_MAGIC, info.magic)
-        assertEquals(2, info.version)
-        assertEquals(4, info.jsonChunkLength)
+    fun speedMode_cyclesThroughModes() {
+        assertEquals(SpeedMode.MEDIUM, SpeedMode.FAST.next())
+        assertEquals(SpeedMode.EXTREME, SpeedMode.MEDIUM.next())
+        assertEquals(SpeedMode.FAST, SpeedMode.EXTREME.next())
+        assertEquals(SpeedMode.EXTREME, SpeedMode.fromId("extreme"))
     }
 
     @Test

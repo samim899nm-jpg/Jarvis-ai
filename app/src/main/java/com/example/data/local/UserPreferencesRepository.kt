@@ -8,7 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.ai.AiProviderType
+import com.example.ai.SpeedMode
 import com.example.model.AssistantLanguage
 import com.example.model.AssistantPersonality
 import com.example.model.AvatarAppearanceConfig
@@ -28,22 +28,24 @@ data class JarvisUserPreferences(
     val voiceResponsesEnabled: Boolean = true,
     val confirmSensitiveActions: Boolean = true,
     val onboardingCompleted: Boolean = false,
+    val isDarkTheme: Boolean = true,
+    val userName: String = "Commander",
     // Theme & Particle Engine
-    val themeId: String = "cyber_blue",
+    val themeId: String = "neon_obsidian",
     val themeScheduleMode: ThemeScheduleMode = ThemeScheduleMode.MANUAL,
     val particlePresetId: String = ParticlePreset.NEURAL_WEB.id,
     val particleEnabled: Boolean = true,
     val particleQuality: ParticleQualityTier = ParticleQualityTier.MEDIUM,
     val particleDensity: Float = 1.0f,
     val particleSpeed: Float = 1.0f,
-    val customThemePrimary: Long = 0xFF00E5FF,
-    val customThemeSecondary: Long = 0xFF7C4DFF,
-    val customThemeBg: Long = 0xFF050A14,
-    val customThemeBorderAlpha: Float = 0.6f,
+    val customThemePrimary: Long = 0xFF39FF14,
+    val customThemeSecondary: Long = 0xFF00FFA3,
+    val customThemeBg: Long = 0xFF000000,
+    val customThemeBorderAlpha: Float = 0.65f,
     val customThemeGlow: Float = 0.9f,
     // Voice & Personality
     val personality: AssistantPersonality = AssistantPersonality.PROFESSIONAL,
-    val language: AssistantLanguage = AssistantLanguage.ENGLISH,
+    val language: AssistantLanguage = AssistantLanguage.AUTO,
     val voiceName: String = "",
     val voicePitch: Float = 1.08f,
     val voiceSpeed: Float = 1.0f,
@@ -51,14 +53,12 @@ data class JarvisUserPreferences(
     val externalTtsUrl: String = "",
     // Avatar
     val avatarConfig: AvatarAppearanceConfig = AvatarAppearanceConfig(),
-    // AI Models & Privacy
-    val aiProvider: AiProviderType = AiProviderType.GEMINI,
-    val geminiModelId: String = "gemini-2.5-flash",
-    val geminiVisionModelId: String = "gemini-2.5-flash",
-    val openRouterModelId: String = "google/gemini-2.5-flash",
-    val openRouterVisionModelId: String = "openai/gpt-4o-mini",
+    // Gemini Parameters & Usage Stats
+    val speedMode: SpeedMode = SpeedMode.MEDIUM,
+    val masterPrompt: String = "",
     val aiTemperature: Float = 0.65f,
-    val aiMaxTokens: Int = 1536,
+    val aiMaxTokens: Int = 2200,
+    val totalRequests: Int = 0,
     val saveChatHistory: Boolean = true,
     val privacyStrictMode: Boolean = false,
     val backgroundVoiceEnabled: Boolean = false
@@ -69,6 +69,8 @@ class UserPreferencesRepository(private val context: Context) {
         val VOICE_RESPONSES_ENABLED = booleanPreferencesKey("voice_responses_enabled")
         val CONFIRM_SENSITIVE_ACTIONS = booleanPreferencesKey("confirm_sensitive_actions")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val IS_DARK_THEME = booleanPreferencesKey("is_dark_theme")
+        val USER_NAME = stringPreferencesKey("user_name")
         val THEME_ID = stringPreferencesKey("theme_id")
         val THEME_SCHEDULE = stringPreferencesKey("theme_schedule")
         val PARTICLE_PRESET = stringPreferencesKey("particle_preset")
@@ -94,13 +96,11 @@ class UserPreferencesRepository(private val context: Context) {
         val AVATAR_HAIR = stringPreferencesKey("avatar_hair")
         val AVATAR_HOLO = floatPreferencesKey("avatar_holo")
         val AVATAR_AURA = booleanPreferencesKey("avatar_aura")
-        val AI_PROVIDER = stringPreferencesKey("ai_provider")
-        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
-        val GEMINI_VISION_MODEL = stringPreferencesKey("gemini_vision_model")
-        val OR_MODEL = stringPreferencesKey("or_model")
-        val OR_VISION_MODEL = stringPreferencesKey("or_vision_model")
+        val SPEED_MODE = stringPreferencesKey("speed_mode")
+        val MASTER_PROMPT = stringPreferencesKey("master_prompt")
         val AI_TEMP = floatPreferencesKey("ai_temp")
         val AI_MAX_TOKENS = intPreferencesKey("ai_max_tokens")
+        val TOTAL_REQUESTS = intPreferencesKey("total_requests")
         val SAVE_CHAT_HISTORY = booleanPreferencesKey("save_chat_history")
         val PRIVACY_STRICT = booleanPreferencesKey("privacy_strict")
         val BG_VOICE_ENABLED = booleanPreferencesKey("bg_voice_enabled")
@@ -111,7 +111,9 @@ class UserPreferencesRepository(private val context: Context) {
             voiceResponsesEnabled = p[Keys.VOICE_RESPONSES_ENABLED] ?: true,
             confirmSensitiveActions = p[Keys.CONFIRM_SENSITIVE_ACTIONS] ?: true,
             onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false,
-            themeId = p[Keys.THEME_ID] ?: "cyber_blue",
+            isDarkTheme = p[Keys.IS_DARK_THEME] ?: true,
+            userName = p[Keys.USER_NAME] ?: "Commander",
+            themeId = p[Keys.THEME_ID] ?: "neon_obsidian",
             themeScheduleMode = runCatching {
                 ThemeScheduleMode.valueOf(p[Keys.THEME_SCHEDULE] ?: ThemeScheduleMode.MANUAL.name)
             }.getOrDefault(ThemeScheduleMode.MANUAL),
@@ -122,13 +124,13 @@ class UserPreferencesRepository(private val context: Context) {
             }.getOrDefault(ParticleQualityTier.MEDIUM),
             particleDensity = p[Keys.PARTICLE_DENSITY] ?: 1.0f,
             particleSpeed = p[Keys.PARTICLE_SPEED] ?: 1.0f,
-            customThemePrimary = p[Keys.CUSTOM_PRIMARY] ?: 0xFF00E5FF,
-            customThemeSecondary = p[Keys.CUSTOM_SECONDARY] ?: 0xFF7C4DFF,
-            customThemeBg = p[Keys.CUSTOM_BG] ?: 0xFF050A14,
-            customThemeBorderAlpha = p[Keys.CUSTOM_BORDER] ?: 0.6f,
+            customThemePrimary = p[Keys.CUSTOM_PRIMARY] ?: 0xFF39FF14,
+            customThemeSecondary = p[Keys.CUSTOM_SECONDARY] ?: 0xFF00FFA3,
+            customThemeBg = p[Keys.CUSTOM_BG] ?: 0xFF000000,
+            customThemeBorderAlpha = p[Keys.CUSTOM_BORDER] ?: 0.65f,
             customThemeGlow = p[Keys.CUSTOM_GLOW] ?: 0.9f,
             personality = AssistantPersonality.fromId(p[Keys.PERSONALITY] ?: "professional"),
-            language = AssistantLanguage.fromId(p[Keys.LANGUAGE] ?: "en"),
+            language = AssistantLanguage.fromId(p[Keys.LANGUAGE] ?: "auto"),
             voiceName = p[Keys.VOICE_NAME] ?: "",
             voicePitch = p[Keys.VOICE_PITCH] ?: 1.08f,
             voiceSpeed = p[Keys.VOICE_SPEED] ?: 1.0f,
@@ -142,13 +144,11 @@ class UserPreferencesRepository(private val context: Context) {
                 hologramIntensity = p[Keys.AVATAR_HOLO] ?: 0.72f,
                 showBackdropAura = p[Keys.AVATAR_AURA] ?: true
             ),
-            aiProvider = AiProviderType.fromId(p[Keys.AI_PROVIDER] ?: "gemini"),
-            geminiModelId = p[Keys.GEMINI_MODEL] ?: "gemini-2.5-flash",
-            geminiVisionModelId = p[Keys.GEMINI_VISION_MODEL] ?: "gemini-2.5-flash",
-            openRouterModelId = p[Keys.OR_MODEL] ?: "google/gemini-2.5-flash",
-            openRouterVisionModelId = p[Keys.OR_VISION_MODEL] ?: "openai/gpt-4o-mini",
+            speedMode = SpeedMode.fromId(p[Keys.SPEED_MODE] ?: "medium"),
+            masterPrompt = p[Keys.MASTER_PROMPT] ?: "",
             aiTemperature = p[Keys.AI_TEMP] ?: 0.65f,
-            aiMaxTokens = p[Keys.AI_MAX_TOKENS] ?: 1536,
+            aiMaxTokens = p[Keys.AI_MAX_TOKENS] ?: 2200,
+            totalRequests = p[Keys.TOTAL_REQUESTS] ?: 0,
             saveChatHistory = p[Keys.SAVE_CHAT_HISTORY] ?: true,
             privacyStrictMode = p[Keys.PRIVACY_STRICT] ?: false,
             backgroundVoiceEnabled = p[Keys.BG_VOICE_ENABLED] ?: false
@@ -165,6 +165,31 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setOnboardingCompleted(done: Boolean) {
         context.jarvisPrefsDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = done }
+    }
+
+    suspend fun setDarkTheme(isDark: Boolean) {
+        context.jarvisPrefsDataStore.edit { it[Keys.IS_DARK_THEME] = isDark }
+    }
+
+    suspend fun setUserName(name: String) {
+        context.jarvisPrefsDataStore.edit { it[Keys.USER_NAME] = name.trim().ifBlank { "Commander" } }
+    }
+
+    suspend fun setSpeedMode(mode: SpeedMode) {
+        context.jarvisPrefsDataStore.edit {
+            it[Keys.SPEED_MODE] = mode.id
+            it[Keys.AI_MAX_TOKENS] = mode.maxTokens
+        }
+    }
+
+    suspend fun setMasterPrompt(prompt: String) {
+        context.jarvisPrefsDataStore.edit { it[Keys.MASTER_PROMPT] = prompt.trim() }
+    }
+
+    suspend fun incrementRequestCount() {
+        context.jarvisPrefsDataStore.edit {
+            it[Keys.TOTAL_REQUESTS] = (it[Keys.TOTAL_REQUESTS] ?: 0) + 1
+        }
     }
 
     suspend fun setTheme(themeId: String, syncParticlePreset: String? = null) {
@@ -235,26 +260,6 @@ class UserPreferencesRepository(private val context: Context) {
             it[Keys.AVATAR_HAIR] = config.hairTint.id
             it[Keys.AVATAR_HOLO] = config.hologramIntensity
             it[Keys.AVATAR_AURA] = config.showBackdropAura
-        }
-    }
-
-    suspend fun setAiConfiguration(
-        provider: AiProviderType,
-        geminiModel: String,
-        geminiVisionModel: String,
-        openRouterModel: String,
-        openRouterVisionModel: String,
-        temperature: Float,
-        maxTokens: Int
-    ) {
-        context.jarvisPrefsDataStore.edit {
-            it[Keys.AI_PROVIDER] = provider.id
-            it[Keys.GEMINI_MODEL] = geminiModel
-            it[Keys.GEMINI_VISION_MODEL] = geminiVisionModel
-            it[Keys.OR_MODEL] = openRouterModel
-            it[Keys.OR_VISION_MODEL] = openRouterVisionModel
-            it[Keys.AI_TEMP] = temperature
-            it[Keys.AI_MAX_TOKENS] = maxTokens
         }
     }
 

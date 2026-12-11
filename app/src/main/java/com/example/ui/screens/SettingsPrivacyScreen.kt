@@ -19,17 +19,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,10 +45,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.ai.SpeedMode
 import com.example.data.local.JarvisUserPreferences
 import com.example.model.DeviceTelemetry
-import com.example.security.StoredApiKeySummary
 import com.example.ui.components.NeonGlassCard
 import com.example.ui.theme.HudCrimson
 import com.example.ui.theme.HudEmerald
@@ -52,10 +61,16 @@ import com.example.ui.theme.LocalJarvisTheme
 fun SettingsPrivacyScreen(
     prefs: JarvisUserPreferences,
     telemetry: DeviceTelemetry,
-    keySummary: StoredApiKeySummary,
+    geminiHealthMessage: String,
+    isTestingGemini: Boolean,
     chatMessageCount: Int,
     actionLogCount: Int,
     buildMemoryExportJson: () -> String,
+    onToggleDarkMode: (Boolean) -> Unit,
+    onUpdateUserName: (String) -> Unit,
+    onSelectSpeedMode: (SpeedMode) -> Unit,
+    onUpdateMasterPrompt: (String) -> Unit,
+    onVerifyGemini: () -> Unit,
     onToggleVoiceResponses: (Boolean) -> Unit,
     onToggleConfirmSensitive: (Boolean) -> Unit,
     onToggleSaveHistory: (Boolean) -> Unit,
@@ -65,12 +80,15 @@ fun SettingsPrivacyScreen(
     onNavigateRoute: (String) -> Unit,
     onClearChatMemory: () -> Unit,
     onClearActionLogs: () -> Unit,
-    onWipeApiKeys: () -> Unit,
     onResetAllSettings: () -> Unit
 ) {
     val context = LocalContext.current
     val theme = LocalJarvisTheme.current
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var showNameDialog by remember { mutableStateOf(false) }
+    var showMasterPromptDialog by remember { mutableStateOf(false) }
+    var draftName by remember(prefs.userName) { mutableStateOf(prefs.userName) }
+    var draftMasterPrompt by remember(prefs.masterPrompt) { mutableStateOf(prefs.masterPrompt) }
 
     val exportMemoryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -81,7 +99,7 @@ fun SettingsPrivacyScreen(
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(json.toByteArray(Charsets.UTF_8))
                 }
-                statusNotice = "Exported memory backup (API keys excluded for security)."
+                statusNotice = "Exported memory backup JSON successfully."
             }.onFailure {
                 statusNotice = "Export failed: ${it.message}"
             }
@@ -95,47 +113,144 @@ fun SettingsPrivacyScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        NeonGlassCard {
+        // Profile & Appearance Header
+        NeonGlassCard(borderColor = theme.primaryNeon, cornerRadius = 22.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Settings, contentDescription = null, tint = theme.primaryNeon)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text("Settings & Profile", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "User: ${prefs.userName} • Android ${Build.VERSION.RELEASE}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = theme.primaryNeon
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        draftName = prefs.userName
+                        showNameDialog = true
+                    },
+                    modifier = Modifier.testTag("settings_edit_name_btn")
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit Name")
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Name")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.DarkMode, contentDescription = null, tint = theme.secondaryNeon)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text("Dark Obsidian Mode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Switch between Neon Obsidian and Light Slate", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Switch(
+                    checked = prefs.isDarkTheme,
+                    onCheckedChange = onToggleDarkMode,
+                    modifier = Modifier.testTag("settings_dark_mode_switch")
+                )
+            }
+        }
+
+        // Gemini AI Engine & Speed Mode (No manual API key required)
+        NeonGlassCard(borderColor = theme.secondaryNeon, cornerRadius = 22.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Settings, contentDescription = null, tint = theme.primaryNeon)
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = theme.secondaryNeon)
                 Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text("Settings & Privacy Center", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "JARVIS AI v2.0 Ultimate • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.primaryNeon
+                Text("Gemini AI Engine", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Connected automatically via Firebase AI Logic & App Check (no manual API key entry required). Status: $geminiHealthMessage",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Response Speed Mode", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SpeedMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = prefs.speedMode == mode,
+                        onClick = { onSelectSpeedMode(mode) },
+                        label = { Text(mode.label) }
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(onClick = { onNavigateRoute("voice") }) { Text("Voice & Personality") }
-                OutlinedButton(onClick = { onNavigateRoute("avatar") }) { Text("3D Avatar Studio") }
-                OutlinedButton(onClick = { onNavigateRoute("models") }) { Text("AI Models & Keys") }
-                OutlinedButton(onClick = { onNavigateRoute("themes") }) { Text("Themes & Particles") }
+                Button(
+                    onClick = onVerifyGemini,
+                    enabled = !isTestingGemini,
+                    modifier = Modifier.testTag("settings_test_gemini_btn")
+                ) {
+                    Text(if (isTestingGemini) "Testing..." else "Test Gemini Link")
+                }
+                OutlinedButton(
+                    onClick = {
+                        draftMasterPrompt = prefs.masterPrompt
+                        showMasterPromptDialog = true
+                    },
+                    modifier = Modifier.testTag("settings_master_prompt_btn")
+                ) {
+                    Text(if (prefs.masterPrompt.isBlank()) "Set Master Prompt" else "Edit Master Prompt")
+                }
+            }
+        }
+
+        // Studio & Assistant Modules Quick Navigation
+        NeonGlassCard(cornerRadius = 22.dp) {
+            Text("Avatar, Voice & Tools", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(onClick = { onNavigateRoute("avatar") }) { Text("2D Cartoon Avatar") }
+                OutlinedButton(onClick = { onNavigateRoute("voice") }) { Text("Female Voice & Mic") }
+                OutlinedButton(onClick = { onNavigateRoute("themes") }) { Text("35+ Neon Themes") }
+                OutlinedButton(onClick = { onNavigateRoute("history") }) { Text("Saved Chats") }
+                OutlinedButton(onClick = { onNavigateRoute("coding") }) { Text("Coding Studio") }
+                OutlinedButton(onClick = { onNavigateRoute("device") }) { Text("Device Control") }
+                OutlinedButton(onClick = { onNavigateRoute("vision") }) { Text("Vision & OCR") }
+                OutlinedButton(onClick = { onNavigateRoute("browser") }) { Text("Web Assistant") }
             }
         }
 
         // Permissions & System Access
-        NeonGlassCard {
+        NeonGlassCard(cornerRadius = 22.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = theme.primaryNeon)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Permissions & System Services", style = MaterialTheme.typography.titleMedium)
+                Text("Permissions & System Services", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Accessibility: ${if (telemetry.accessibilityEnabled) "Connected" else "Off"} • Notification Listener: ${if (telemetry.notificationListenerEnabled) "Connected" else "Off"} • Write Settings: ${if (telemetry.canWriteSettings) "Granted" else "Off"}",
+                text = "Accessibility: ${if (telemetry.accessibilityEnabled) "Connected" else "Off"} • Notifications: ${if (telemetry.notificationListenerEnabled) "Connected" else "Off"} • Write Settings: ${if (telemetry.canWriteSettings) "Granted" else "Off"}",
                 style = MaterialTheme.typography.bodySmall
             )
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onOpenPermissionCenter) {
-                    Text("Open Permission Center")
+                    Text("Permission Center")
                 }
                 OutlinedButton(onClick = { onOpenSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }) {
                     Text("Accessibility")
@@ -144,17 +259,17 @@ fun SettingsPrivacyScreen(
         }
 
         // Assistant & Privacy Controls
-        NeonGlassCard {
+        NeonGlassCard(cornerRadius = 22.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.PrivacyTip, contentDescription = null, tint = theme.primaryNeon)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Privacy & Safety Guardrails", style = MaterialTheme.typography.titleMedium)
+                Text("Privacy & Safety Guardrails", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             Spacer(modifier = Modifier.height(8.dp))
 
             SettingSwitchRow(
                 title = "Spoken Female AI Responses",
-                subtitle = "Read replies aloud with synchronized 3D lip-sync.",
+                subtitle = "Read replies aloud with synchronized 2D cartoon lip-sync.",
                 checked = prefs.voiceResponsesEnabled,
                 onCheckedChange = onToggleVoiceResponses
             )
@@ -166,24 +281,24 @@ fun SettingsPrivacyScreen(
             )
             SettingSwitchRow(
                 title = "Persist Local Conversation Memory",
-                subtitle = "Store chat messages locally in encrypted device app storage ($chatMessageCount saved).",
+                subtitle = "Store chat messages locally in encrypted device storage ($chatMessageCount saved).",
                 checked = prefs.saveChatHistory,
                 onCheckedChange = onToggleSaveHistory
             )
             SettingSwitchRow(
                 title = "Strict Privacy Mode",
-                subtitle = "Disables optional cloud chat logging and masks diagnostics.",
+                subtitle = "Disables local chat history recording for ephemeral chats.",
                 checked = prefs.privacyStrictMode,
                 onCheckedChange = onToggleStrictPrivacy
             )
         }
 
         // Data Management & Export
-        NeonGlassCard {
-            Text("Data Export & Cleanup", style = MaterialTheme.typography.titleMedium)
+        NeonGlassCard(cornerRadius = 22.dp) {
+            Text("Data Export & Cleanup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Saved Chat Messages: $chatMessageCount • Device Action Logs: $actionLogCount • Gemini Key: ${if (keySummary.hasGeminiKey) "Set" else "None"} • OpenRouter Key: ${if (keySummary.hasOpenRouterKey) "Set" else "None"}",
+                text = "Saved Chat Messages: $chatMessageCount • Device Action Logs: $actionLogCount",
                 style = MaterialTheme.typography.bodySmall
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -209,12 +324,6 @@ fun SettingsPrivacyScreen(
                     Text("Clear Logs")
                 }
                 OutlinedButton(onClick = {
-                    onWipeApiKeys()
-                    statusNotice = "Wiped stored API keys from Keystore vault."
-                }) {
-                    Text("Wipe API Keys", color = HudCrimson)
-                }
-                OutlinedButton(onClick = {
                     onResetAllSettings()
                     statusNotice = "Reset all theme, voice, and AI preferences to defaults."
                 }) {
@@ -229,18 +338,73 @@ fun SettingsPrivacyScreen(
             }
         }
 
-        NeonGlassCard {
+        NeonGlassCard(cornerRadius = 22.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Info, contentDescription = null, tint = theme.primaryNeon)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Diagnostics & About JARVIS", style = MaterialTheme.typography.titleMedium)
+                Text("About JARVIS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "JARVIS AI — Ultimate Iron Man Edition (v2.0 Ultimate). Built with Jetpack Compose Material 3, OpenGL ES 3.0 glTF 2.0 3D Avatar, Android TextToSpeech/SpeechRecognizer, CameraX, MediaProjection, Room, and Android Keystore AES-GCM.",
+                text = "JARVIS AI v2.1 (Gemini Edition). Built with Jetpack Compose Material 3, Firebase AI Logic (Gemini 4 Hydrogen / 3.5 Flash Lite), Animated 2D Cartoon Female AI Avatar, Android TextToSpeech/SpeechRecognizer, CameraX, and Room.",
                 style = MaterialTheme.typography.bodySmall
             )
         }
+
+        Spacer(modifier = Modifier.height(72.dp))
+    }
+
+    if (showNameDialog) {
+        AlertDialog(
+            onDismissRequest = { showNameDialog = false },
+            title = { Text("Your Display Name") },
+            text = {
+                OutlinedTextField(
+                    value = draftName,
+                    onValueChange = { draftName = it },
+                    label = { Text("Name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onUpdateUserName(draftName)
+                    showNameDialog = false
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNameDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showMasterPromptDialog) {
+        AlertDialog(
+            onDismissRequest = { showMasterPromptDialog = false },
+            title = { Text("Custom Master Prompt") },
+            text = {
+                OutlinedTextField(
+                    value = draftMasterPrompt,
+                    onValueChange = { draftMasterPrompt = it },
+                    label = { Text("Custom instructions for Gemini") },
+                    minLines = 3,
+                    maxLines = 6
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onUpdateMasterPrompt(draftMasterPrompt)
+                    showMasterPromptDialog = false
+                }) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMasterPromptDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 

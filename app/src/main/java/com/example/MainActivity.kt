@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.configureAppCheck
 import com.example.services.JarvisVoiceForegroundService
 import com.example.ui.JarvisApp
 import com.example.ui.theme.JarvisTheme
@@ -19,13 +20,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure App Check with launch intent before any UI, ViewModels, or Firebase AI calls
+        configureAppCheck(this, intent)
+
         enableEdgeToEdge()
         handleVoiceTriggerIntent(intent)
+
         setContent {
             val prefs by viewModel.userPrefs.collectAsStateWithLifecycle()
             val rotatedId by viewModel.rotatedThemeId.collectAsStateWithLifecycle()
             val activeTheme = viewModel.resolveActiveTheme(prefs, rotatedId)
-            JarvisTheme(themeSpec = activeTheme) {
+            JarvisTheme(
+                themeSpec = activeTheme,
+                isDark = prefs.isDarkTheme
+            ) {
                 JarvisApp(viewModel = viewModel)
             }
         }
@@ -33,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleVoiceTriggerIntent(intent)
     }
 

@@ -1,15 +1,18 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiCommandInterpreter
-import com.example.ai.AiProviderType
 import com.example.ai.AiStreamEvent
 import com.example.ai.ChatTurn
-import com.example.ai.CloudAiBrain
-import com.example.ai.KeyValidationResult
+import com.example.ai.GeminiAiRepository
 import com.example.ai.SampleAiCommandInterpreter
+import com.example.ai.SpeechCleaner
+import com.example.ai.SpeedMode
 import com.example.coding.CodingStudioController
 import com.example.coding.StudioLanguage
 import com.example.controllers.AndroidDeviceController
@@ -19,6 +22,7 @@ import com.example.data.local.ActionLogRepository
 import com.example.data.local.ConversationMessageEntity
 import com.example.data.local.JarvisDatabase
 import com.example.data.local.JarvisUserPreferences
+import com.example.data.local.UsageSessionEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.model.ActionCategory
 import com.example.model.AiInterpretationResult
@@ -37,8 +41,6 @@ import com.example.model.PendingConfirmation
 import com.example.model.PermissionStatusItem
 import com.example.model.StructuredAction
 import com.example.model.VerificationStatus
-import com.example.security.SecureApiKeyStore
-import com.example.security.StoredApiKeySummary
 import com.example.services.JarvisNotificationListenerService
 import com.example.services.JarvisVoiceForegroundService
 import com.example.services.VoiceForegroundServiceState
@@ -80,18 +82,24 @@ data class JarvisDashboardState(
 data class JarvisAiRuntimeState(
     val avatarState: AvatarState = AvatarState.IDLE,
     val coreState: JarvisCoreState = JarvisCoreState.IDLE,
+    val activeSubject: String = "General",
+    val activeSessionId: Long = System.currentTimeMillis(),
+    val activeModelName: String = "gemini-4-hydrogen",
     val isStreamingChat: Boolean = false,
     val streamingChatText: String = "",
+    val lastChatError: String? = null,
     val visionAnswer: String = "",
     val isAnalyzingVision: Boolean = false,
     val browserSummary: String = "",
     val isAnalyzingBrowser: Boolean = false,
     val codingAiResponse: String = "",
     val isCodingAiBusy: Boolean = false,
-    val geminiTestResult: KeyValidationResult? = null,
-    val openRouterTestResult: KeyValidationResult? = null,
-    val isTestingKey: Boolean = false,
-    val lastLatencyMs: Long = 0L
+    val isTestingGemini: Boolean = false,
+    val geminiHealthMessage: String = "Gemini 4 Hydrogen • App Check Active",
+    val geminiHealthOk: Boolean? = null,
+    val lastLatencyMs: Long = 0L,
+    val isVoiceCallActive: Boolean = false,
+    val appSessionStartMs: Long = System.currentTimeMillis()
 )
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
@@ -101,13 +109,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val telemetryProvider = DeviceTelemetryProvider(application)
     private val controller = AndroidDeviceController(application, telemetryProvider)
     private val localInterpreter: AiCommandInterpreter = SampleAiCommandInterpreter()
-    private val cloudBrain = CloudAiBrain()
-    private val keyStore = SecureApiKeyStore(application)
+    private val geminiRepo = GeminiAiRepository()
     private val actionLogRepo = ActionLogRepository(db.actionLogDao())
     private val conversationDao = db.conversationDao()
+    private val usageSessionDao = db.usageSessionDao()
     private val prefsRepo = UserPreferencesRepository(application)
 
     val codingController = CodingStudioController(db.codingProjectDao(), viewModelScope)
+
+    private var chatSessionStartedAtMs: Long = System.currentTimeMillis()
+    private var chatSessionRequestCount: Int = 0
 
     private val femaleVoiceManager = FemaleVoiceManager(application) { transcript ->
         _uiState.value = _uiState.value.copy(commandInput = transcript)
@@ -130,11 +141,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val chatMessages: StateFlow<List<ConversationMessageEntity>> = conversationDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val usageSessions: StateFlow<List<UsageSessionEntity>> = usageSessionDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val userPrefs: StateFlow<JarvisUserPreferences> = prefsRepo.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JarvisUserPreferences())
-
-    val apiKeySummary: StateFlow<StoredApiKeySummary> = keyStore.keySummary
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StoredApiKeySummary())
 
     private val _rotatedThemeId = MutableStateFlow<String?>(null)
     val rotatedThemeId: StateFlow<String?> = _rotatedThemeId.asStateFlow()
@@ -206,7 +217,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     ThemeScheduleMode.DAY_NIGHT_SCHEDULE -> {
                         val hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                        _rotatedThemeId.value = if (hr in 7..18) "arctic_ice" else "cyber_blue"
+                        _rotatedThemeId.value = if (hr in 7..18) "arctic_ice" else "neon_obsidian"
                         delay(60_000L)
                     }
                     ThemeScheduleMode.MANUAL -> {
@@ -233,14 +244,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun activeModelDisplayLabel(): String {
-        val p = userPrefs.value
-        return when (p.aiProvider) {
-            AiProviderType.GEMINI -> if (apiKeySummary.value.hasGeminiKey) p.geminiModelId else "Gemini (Key Needed)"
-            AiProviderType.OPENROUTER -> if (apiKeySummary.value.hasOpenRouterKey) p.openRouterModelId else "OpenRouter (Key Needed)"
-            AiProviderType.LOCAL_HYBRID -> "Local Hybrid Engine"
-        }
-    }
+    fun activeModelDisplayLabel(): String = "Gemini 4 Hydrogen (${userPrefs.value.speedMode.label})"
 
     fun updateCommandInput(text: String) {
         _uiState.value = _uiState.value.copy(commandInput = text)
@@ -288,7 +292,55 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // Voice & Avatar triggers
+    // Chat session & subject helpers
+    fun startSubjectChatSession(subject: String, forcedLanguage: AssistantLanguage? = null) {
+        commitCurrentUsageSession()
+        val newId = System.currentTimeMillis()
+        chatSessionStartedAtMs = newId
+        chatSessionRequestCount = 0
+        _aiState.value = _aiState.value.copy(
+            activeSubject = subject,
+            activeSessionId = newId,
+            lastChatError = null
+        )
+        if (forcedLanguage != null) {
+            setLanguage(forcedLanguage)
+        }
+    }
+
+    fun reopenSavedSession(sessionId: Long, subject: String) {
+        commitCurrentUsageSession()
+        chatSessionStartedAtMs = System.currentTimeMillis()
+        chatSessionRequestCount = 0
+        _aiState.value = _aiState.value.copy(
+            activeSubject = subject.ifBlank { "General" },
+            activeSessionId = sessionId,
+            lastChatError = null
+        )
+    }
+
+    fun commitCurrentUsageSession() {
+        val reqs = chatSessionRequestCount
+        val dur = System.currentTimeMillis() - chatSessionStartedAtMs
+        val subj = _aiState.value.activeSubject
+        val started = chatSessionStartedAtMs
+        if (reqs > 0 && dur >= 1_500L) {
+            chatSessionRequestCount = 0
+            chatSessionStartedAtMs = System.currentTimeMillis()
+            viewModelScope.launch(Dispatchers.IO) {
+                usageSessionDao.insert(
+                    UsageSessionEntity(
+                        startedAtMs = started,
+                        durationMs = dur,
+                        requestCount = reqs,
+                        subject = subj
+                    )
+                )
+            }
+        }
+    }
+
+    // Voice & Call & Avatar triggers
     fun startVoiceListening() = femaleVoiceManager.startListening()
     fun stopVoiceListening() = femaleVoiceManager.stopListening()
     fun setContinuousVoiceMode(enabled: Boolean) = femaleVoiceManager.setContinuousMode(enabled)
@@ -299,11 +351,31 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun startForegroundVoiceService() = JarvisVoiceForegroundService.startService(appContext)
     fun stopForegroundVoiceService() = JarvisVoiceForegroundService.stopService(appContext)
 
+    fun speakCleanText(text: String) {
+        val cleaned = SpeechCleaner.forSpeech(text)
+        if (cleaned.isNotBlank()) {
+            femaleVoiceManager.speak(cleaned, interrupt = true)
+        }
+    }
+
+    fun setVoiceCallActive(active: Boolean) {
+        _aiState.value = _aiState.value.copy(isVoiceCallActive = active)
+        femaleVoiceManager.setContinuousMode(active)
+        if (active) {
+            greetOnAvatarTap()
+            femaleVoiceManager.startListening()
+        } else {
+            femaleVoiceManager.stopListening()
+            femaleVoiceManager.pauseOrStopSpeech()
+        }
+    }
+
     fun greetOnAvatarTap() {
+        val name = userPrefs.value.userName
         val msg = when (userPrefs.value.language) {
-            AssistantLanguage.BENGALI -> "নমস্কার, আমি জার্ভিস। বলুন, কীভাবে সাহায্য করতে পারি?"
-            AssistantLanguage.HINDI -> "नमस्ते, मैं जार्विस हूँ। बताइए, मैं आपकी क्या मदद कर सकती हूँ?"
-            else -> "Hello. All systems nominal. How may I assist you?"
+            AssistantLanguage.BENGALI -> "নমস্কার $name, আমি জার্ভিস। বলুন, কীভাবে সাহায্য করতে পারি?"
+            AssistantLanguage.HINDI -> "नमस्ते $name, मैं जार्विस हूँ। बताइए, मैं आपकी क्या मदद कर सकती हूँ?"
+            else -> "Hello $name. Gemini systems are online. How may I assist you?"
         }
         speakIfEnabled(msg)
     }
@@ -325,107 +397,139 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    // Unified command/chat pipeline: runs Android device action if matched, otherwise streams Cloud AI Brain
-    fun handleUnifiedUserInput(
-        rawText: String,
-        source: CommandSource = CommandSource.TEXT
-    ) {
-        val text = rawText.trim()
-        if (text.isBlank()) return
-        _uiState.value = _uiState.value.copy(commandInput = "")
-
+    fun verifyGeminiConnection() {
+        if (_aiState.value.isTestingGemini) return
         viewModelScope.launch {
-            val localMatch = withContext(Dispatchers.Default) {
-                localInterpreter.interpretCommand(text)
-            }
-            if (localMatch.intentLabel == "BLOCKED_UNSAFE_REQUEST") {
-                val blocked = ExecutionOutcome(
-                    actionId = "BLOCKED",
-                    title = "Blocked by Allowlist",
-                    detail = localMatch.blockReason ?: localMatch.spokenReply,
-                    verificationStatus = VerificationStatus.BLOCKED,
-                    spokenResponse = localMatch.spokenReply
-                )
-                recordAndPublishOutcome(text, source, blocked, isSampleAi = false)
-                return@launch
-            }
-
-            val action = localMatch.action
-            if (localMatch.isAllowed && action != null) {
-                val mustConfirm = action.requiresConfirmation &&
-                    (userPrefs.value.confirmSensitiveActions ||
-                        action.actionId == AllowlistedActionId.CALL_CONTACT ||
-                        action.actionId == AllowlistedActionId.SEND_SMS)
-                if (mustConfirm) {
-                    _uiState.value = _uiState.value.copy(
-                        pendingConfirmation = PendingConfirmation(
-                            action = action,
-                            source = source,
-                            promptTitle = "Confirm Sensitive Action",
-                            promptDetail = action.confirmationReason ?: action.summary
-                        )
-                    )
-                    speakIfEnabled(localMatch.spokenReply)
-                } else {
-                    executeAndLog(text, source, action, isSampleAi = false)
-                }
-                return@launch
-            }
-
-            // Otherwise route to AI Chat Brain
-            sendChatMessage(text)
+            _aiState.value = _aiState.value.copy(
+                isTestingGemini = true,
+                geminiHealthMessage = "Verifying Gemini via Firebase AI Logic..."
+            )
+            val (ok, msg) = geminiRepo.pingGeminiHealth()
+            _aiState.value = _aiState.value.copy(
+                isTestingGemini = false,
+                geminiHealthOk = ok,
+                geminiHealthMessage = msg
+            )
         }
     }
 
-    fun sendChatMessage(prompt: String) {
+    // Unified command/chat pipeline: runs Android device action if matched, otherwise streams Gemini AI
+    fun handleUnifiedUserInput(
+        rawText: String,
+        source: CommandSource = CommandSource.TEXT,
+        imageBitmap: Bitmap? = null
+    ) {
+        val text = rawText.trim()
+        if (text.isBlank() && imageBitmap == null) return
+        _uiState.value = _uiState.value.copy(commandInput = "")
+
+        viewModelScope.launch {
+            if (imageBitmap == null && text.isNotBlank()) {
+                val localMatch = withContext(Dispatchers.Default) {
+                    localInterpreter.interpretCommand(text)
+                }
+                if (localMatch.intentLabel == "BLOCKED_UNSAFE_REQUEST") {
+                    val blocked = ExecutionOutcome(
+                        actionId = "BLOCKED",
+                        title = "Blocked by Allowlist",
+                        detail = localMatch.blockReason ?: localMatch.spokenReply,
+                        verificationStatus = VerificationStatus.BLOCKED,
+                        spokenResponse = localMatch.spokenReply
+                    )
+                    recordAndPublishOutcome(text, source, blocked, isSampleAi = false)
+                    return@launch
+                }
+
+                val action = localMatch.action
+                if (localMatch.isAllowed && action != null) {
+                    val mustConfirm = action.requiresConfirmation &&
+                        (userPrefs.value.confirmSensitiveActions ||
+                            action.actionId == AllowlistedActionId.CALL_CONTACT ||
+                            action.actionId == AllowlistedActionId.SEND_SMS)
+                    if (mustConfirm) {
+                        _uiState.value = _uiState.value.copy(
+                            pendingConfirmation = PendingConfirmation(
+                                action = action,
+                                source = source,
+                                promptTitle = "Confirm Sensitive Action",
+                                promptDetail = action.confirmationReason ?: action.summary
+                            )
+                        )
+                        speakIfEnabled(localMatch.spokenReply)
+                    } else {
+                        executeAndLog(text, source, action, isSampleAi = false)
+                    }
+                    return@launch
+                }
+            }
+
+            sendChatMessage(text, imageBitmap)
+        }
+    }
+
+    fun sendChatMessage(prompt: String, imageBitmap: Bitmap? = null) {
         val text = prompt.trim()
-        if (text.isBlank()) return
+        if (text.isBlank() && imageBitmap == null) return
+        val displayPrompt = if (imageBitmap != null) {
+            if (text.isNotBlank()) "$text\n[Image Attached]" else "Explain this image."
+        } else {
+            text
+        }
 
         viewModelScope.launch {
             val prefs = userPrefs.value
+            val currentSessionId = _aiState.value.activeSessionId
+            val currentSubject = _aiState.value.activeSubject
+            prefsRepo.incrementRequestCount()
+            chatSessionRequestCount++
+
             if (prefs.saveChatHistory && !prefs.privacyStrictMode) {
                 withContext(Dispatchers.IO) {
                     conversationDao.insert(
                         ConversationMessageEntity(
+                            sessionId = currentSessionId,
+                            subject = currentSubject,
                             role = "user",
-                            content = text,
+                            content = displayPrompt,
                             languageCode = prefs.language.id,
-                            providerName = prefs.aiProvider.label
+                            providerName = "User",
+                            modelName = "",
+                            hasImageAttachment = imageBitmap != null
                         )
                     )
                 }
-            }
-
-            val (provider, apiKey, modelId) = resolveActiveCredentials()
-            if (provider == AiProviderType.LOCAL_HYBRID || apiKey.isBlank()) {
-                val fallbackReply = "Cloud AI key is not configured for ${prefs.aiProvider.label}. Open AI Models to enter your Gemini or OpenRouter key, or ask me Android device commands like 'turn on flashlight', 'set brightness to 70%', or 'open YouTube'."
-                saveAssistantMessage(fallbackReply, "Local Hybrid", "local")
-                speakIfEnabled(fallbackReply)
-                return@launch
             }
 
             _aiState.value = _aiState.value.copy(
                 avatarState = AvatarState.THINKING,
                 coreState = JarvisCoreState.THINKING,
                 isStreamingChat = true,
-                streamingChatText = ""
+                streamingChatText = "",
+                lastChatError = null
             )
 
-            val history = chatMessages.value.takeLast(12).map { ChatTurn(it.role, it.content) }
-            val sysPrompt = cloudBrain.buildSystemInstruction(prefs.personality, prefs.language)
+            val sessionMsgs = chatMessages.value.filter { it.sessionId == currentSessionId || it.sessionId == 0L }
+            val history = sessionMsgs.takeLast(12).map { ChatTurn(it.role, it.content) }
+            val sysPrompt = geminiRepo.buildSystemInstruction(
+                personality = prefs.personality,
+                language = prefs.language,
+                subject = currentSubject,
+                speedMode = prefs.speedMode,
+                masterPrompt = prefs.masterPrompt
+            )
+
             val buffer = StringBuilder()
             var errorMsg: String? = null
             var latency = 0L
+            var usedModel = "gemini-4-hydrogen"
 
-            cloudBrain.streamChat(
-                provider = provider,
-                apiKey = apiKey,
-                modelId = modelId,
+            geminiRepo.streamChat(
                 systemInstruction = sysPrompt,
                 history = history,
-                userPrompt = text,
+                userPrompt = text.ifBlank { "Describe and explain this image clearly." },
+                imageBitmap = imageBitmap,
                 temperature = prefs.aiTemperature,
-                maxTokens = prefs.aiMaxTokens
+                maxTokens = prefs.speedMode.maxTokens
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.Delta -> {
@@ -434,6 +538,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is AiStreamEvent.Completed -> {
                         latency = ev.latencyMs
+                        usedModel = ev.modelUsed
                     }
                     is AiStreamEvent.Error -> {
                         errorMsg = ev.message
@@ -441,55 +546,87 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            val finalReply = errorMsg?.let { "AI Error: $it" } ?: buffer.toString().ifBlank { "No response received." }
+            val finalReply = errorMsg?.let { "Gemini Error: $it" }
+                ?: buffer.toString().ifBlank { "No response received from Gemini." }
+
             _aiState.value = _aiState.value.copy(
                 isStreamingChat = false,
                 streamingChatText = "",
+                activeModelName = usedModel,
+                lastChatError = errorMsg,
                 lastLatencyMs = if (latency > 0L) latency else _aiState.value.lastLatencyMs,
                 avatarState = if (errorMsg != null) AvatarState.ERROR else AvatarState.IDLE,
                 coreState = if (errorMsg != null) JarvisCoreState.ERROR else JarvisCoreState.IDLE
             )
-            saveAssistantMessage(finalReply, provider.label, modelId)
-            if (errorMsg == null) speakIfEnabled(finalReply.take(550))
+            saveAssistantMessage(
+                text = finalReply,
+                sessionId = currentSessionId,
+                subject = currentSubject,
+                model = usedModel
+            )
+            if (errorMsg == null) {
+                speakIfEnabled(finalReply.take(750))
+            }
+        }
+    }
+
+    fun regenerateLastResponse() {
+        val sid = _aiState.value.activeSessionId
+        val lastUserMsg = chatMessages.value
+            .filter { it.sessionId == sid || it.sessionId == 0L }
+            .lastOrNull { it.role == "user" }
+            ?.content
+            ?.replace("\n[Image Attached]", "")
+            ?.trim()
+            .orEmpty()
+        if (lastUserMsg.isNotBlank() && !_aiState.value.isStreamingChat) {
+            sendChatMessage(lastUserMsg, null)
         }
     }
 
     fun analyzeVisionInput(prompt: String, base64Jpeg: String) {
         viewModelScope.launch {
-            val prefs = userPrefs.value
-            val (provider, apiKey, modelId) = resolveActiveCredentials(vision = true)
-            if (provider == AiProviderType.LOCAL_HYBRID || apiKey.isBlank()) {
-                _aiState.value = _aiState.value.copy(
-                    visionAnswer = "Please configure a Gemini or OpenRouter API key in AI Models to run Vision/OCR analysis."
-                )
+            val bmp = withContext(Dispatchers.Default) {
+                val bytes = Base64.decode(base64Jpeg, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+            if (bmp == null) {
+                _aiState.value = _aiState.value.copy(visionAnswer = "Could not decode image for Gemini Vision.")
                 return@launch
             }
+            val prefs = userPrefs.value
             _aiState.value = _aiState.value.copy(
                 avatarState = AvatarState.VISION,
                 coreState = JarvisCoreState.VISION,
                 isAnalyzingVision = true,
                 visionAnswer = ""
             )
-            val sys = cloudBrain.buildSystemInstruction(prefs.personality, prefs.language)
+            val sys = geminiRepo.buildSystemInstruction(
+                personality = prefs.personality,
+                language = prefs.language,
+                subject = "Vision & OCR",
+                speedMode = prefs.speedMode,
+                masterPrompt = prefs.masterPrompt
+            )
             val sb = StringBuilder()
             var err: String? = null
-            cloudBrain.streamChat(
-                provider = provider,
-                apiKey = apiKey,
-                modelId = modelId,
+            geminiRepo.streamChat(
                 systemInstruction = sys,
                 history = emptyList(),
                 userPrompt = prompt,
-                imageBase64Jpeg = base64Jpeg,
+                imageBitmap = bmp,
                 temperature = 0.4f,
-                maxTokens = prefs.aiMaxTokens
+                maxTokens = prefs.speedMode.maxTokens
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.Delta -> {
                         sb.append(ev.textChunk)
                         _aiState.value = _aiState.value.copy(visionAnswer = sb.toString())
                     }
-                    is AiStreamEvent.Completed -> _aiState.value = _aiState.value.copy(lastLatencyMs = ev.latencyMs)
+                    is AiStreamEvent.Completed -> _aiState.value = _aiState.value.copy(
+                        lastLatencyMs = ev.latencyMs,
+                        activeModelName = ev.modelUsed
+                    )
                     is AiStreamEvent.Error -> err = ev.message
                 }
             }
@@ -497,48 +634,47 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             _aiState.value = _aiState.value.copy(
                 isAnalyzingVision = false,
                 visionAnswer = result,
-                avatarState = AvatarState.IDLE,
-                coreState = JarvisCoreState.IDLE
+                avatarState = if (err != null) AvatarState.ERROR else AvatarState.IDLE,
+                coreState = if (err != null) JarvisCoreState.ERROR else JarvisCoreState.IDLE
             )
-            if (err == null) speakIfEnabled(result.take(450))
+            if (err == null) speakIfEnabled(result.take(500))
         }
     }
 
     fun summarizeBrowserPage(url: String, extractedText: String, instruction: String) {
         viewModelScope.launch {
             val prefs = userPrefs.value
-            val (provider, apiKey, modelId) = resolveActiveCredentials()
-            if (provider == AiProviderType.LOCAL_HYBRID || apiKey.isBlank()) {
-                _aiState.value = _aiState.value.copy(
-                    browserSummary = "Offline preview (${extractedText.length} chars extracted from $url). Configure an AI key in AI Models for full AI summarization."
-                )
-                return@launch
-            }
             _aiState.value = _aiState.value.copy(
                 avatarState = AvatarState.THINKING,
                 coreState = JarvisCoreState.THINKING,
                 isAnalyzingBrowser = true,
                 browserSummary = ""
             )
-            val sys = cloudBrain.buildSystemInstruction(prefs.personality, prefs.language)
+            val sys = geminiRepo.buildSystemInstruction(
+                personality = prefs.personality,
+                language = prefs.language,
+                subject = "Web Assistant",
+                speedMode = prefs.speedMode,
+                masterPrompt = prefs.masterPrompt
+            )
             val sb = StringBuilder()
             var err: String? = null
-            cloudBrain.streamChat(
-                provider = provider,
-                apiKey = apiKey,
-                modelId = modelId,
+            geminiRepo.streamChat(
                 systemInstruction = sys,
                 history = emptyList(),
                 userPrompt = "$instruction\n\nURL: $url\nPage Text:\n${extractedText.take(5000)}",
                 temperature = 0.45f,
-                maxTokens = 1024
+                maxTokens = 1400
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.Delta -> {
                         sb.append(ev.textChunk)
                         _aiState.value = _aiState.value.copy(browserSummary = sb.toString())
                     }
-                    is AiStreamEvent.Completed -> Unit
+                    is AiStreamEvent.Completed -> _aiState.value = _aiState.value.copy(
+                        lastLatencyMs = ev.latencyMs,
+                        activeModelName = ev.modelUsed
+                    )
                     is AiStreamEvent.Error -> err = ev.message
                 }
             }
@@ -554,38 +690,37 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun runAiCodingTask(taskLabel: String, code: String, language: StudioLanguage, prompt: String) {
         viewModelScope.launch {
             val prefs = userPrefs.value
-            val (provider, apiKey, modelId) = resolveActiveCredentials()
-            if (provider == AiProviderType.LOCAL_HYBRID || apiKey.isBlank()) {
-                _aiState.value = _aiState.value.copy(
-                    codingAiResponse = "Configure a Gemini or OpenRouter API key in AI Models to use AI code generation/debugging."
-                )
-                return@launch
-            }
             _aiState.value = _aiState.value.copy(
                 avatarState = AvatarState.CODING,
                 coreState = JarvisCoreState.CODING,
                 isCodingAiBusy = true,
                 codingAiResponse = ""
             )
-            val sys = cloudBrain.buildSystemInstruction(AssistantPersonality.CODING_MENTOR, prefs.language)
+            val sys = geminiRepo.buildSystemInstruction(
+                personality = AssistantPersonality.CODING_MENTOR,
+                language = prefs.language,
+                subject = "Programming (${language.label})",
+                speedMode = SpeedMode.FAST,
+                masterPrompt = prefs.masterPrompt
+            )
             val sb = StringBuilder()
             var err: String? = null
-            cloudBrain.streamChat(
-                provider = provider,
-                apiKey = apiKey,
-                modelId = modelId,
+            geminiRepo.streamChat(
                 systemInstruction = sys,
                 history = emptyList(),
                 userPrompt = "Task: $taskLabel (${language.label})\nInstruction: $prompt\n\nCode:\n```${language.extension}\n${code.take(6000)}\n```",
                 temperature = 0.35f,
-                maxTokens = 2048
+                maxTokens = 3200
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.Delta -> {
                         sb.append(ev.textChunk)
                         _aiState.value = _aiState.value.copy(codingAiResponse = sb.toString())
                     }
-                    is AiStreamEvent.Completed -> Unit
+                    is AiStreamEvent.Completed -> _aiState.value = _aiState.value.copy(
+                        lastLatencyMs = ev.latencyMs,
+                        activeModelName = ev.modelUsed
+                    )
                     is AiStreamEvent.Error -> err = ev.message
                 }
             }
@@ -598,70 +733,30 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // API Key Management
-    fun saveGeminiKey(key: String) = viewModelScope.launch { keyStore.saveGeminiKey(key) }
-    fun saveOpenRouterKey(key: String) = viewModelScope.launch { keyStore.saveOpenRouterKey(key) }
-
-    fun testGeminiKey(entered: String) {
-        viewModelScope.launch {
-            _aiState.value = _aiState.value.copy(isTestingKey = true)
-            val keyToTest = entered.trim().ifBlank { keyStore.getGeminiKey() }
-            val res = cloudBrain.testGeminiKey(keyToTest, userPrefs.value.geminiModelId)
-            _aiState.value = _aiState.value.copy(
-                isTestingKey = false,
-                geminiTestResult = res,
-                lastLatencyMs = if (res.isValid) res.latencyMs else _aiState.value.lastLatencyMs
-            )
-        }
-    }
-
-    fun testOpenRouterKey(entered: String) {
-        viewModelScope.launch {
-            _aiState.value = _aiState.value.copy(isTestingKey = true)
-            val keyToTest = entered.trim().ifBlank { keyStore.getOpenRouterKey() }
-            val res = cloudBrain.testOpenRouterKey(keyToTest)
-            _aiState.value = _aiState.value.copy(
-                isTestingKey = false,
-                openRouterTestResult = res,
-                lastLatencyMs = if (res.isValid) res.latencyMs else _aiState.value.lastLatencyMs
-            )
-        }
-    }
-
-    private suspend fun resolveActiveCredentials(vision: Boolean = false): Triple<AiProviderType, String, String> {
-        val prefs = userPrefs.value
-        return when (prefs.aiProvider) {
-            AiProviderType.GEMINI -> Triple(
-                AiProviderType.GEMINI,
-                keyStore.getGeminiKey(),
-                if (vision) prefs.geminiVisionModelId else prefs.geminiModelId
-            )
-            AiProviderType.OPENROUTER -> Triple(
-                AiProviderType.OPENROUTER,
-                keyStore.getOpenRouterKey(),
-                if (vision) prefs.openRouterVisionModelId else prefs.openRouterModelId
-            )
-            AiProviderType.LOCAL_HYBRID -> Triple(AiProviderType.LOCAL_HYBRID, "", "local")
-        }
-    }
-
-    private suspend fun saveAssistantMessage(text: String, provider: String, model: String) {
+    private suspend fun saveAssistantMessage(text: String, sessionId: Long, subject: String, model: String) {
         if (!userPrefs.value.saveChatHistory || userPrefs.value.privacyStrictMode) return
         withContext(Dispatchers.IO) {
             conversationDao.insert(
                 ConversationMessageEntity(
+                    sessionId = sessionId,
+                    subject = subject,
                     role = "assistant",
                     content = text,
                     languageCode = userPrefs.value.language.id,
-                    providerName = provider,
+                    providerName = "Gemini AI",
                     modelName = model
                 )
             )
         }
     }
 
-    // Preference & Device Control Delegations (preserving v1 100%)
+    // Preference & Appearance Delegations
     fun setOnboardingCompleted(done: Boolean) = viewModelScope.launch { prefsRepo.setOnboardingCompleted(done) }
+    fun setDarkTheme(isDark: Boolean) = viewModelScope.launch { prefsRepo.setDarkTheme(isDark) }
+    fun setUserName(name: String) = viewModelScope.launch { prefsRepo.setUserName(name) }
+    fun cycleSpeedMode() = viewModelScope.launch { prefsRepo.setSpeedMode(userPrefs.value.speedMode.next()) }
+    fun setSpeedMode(mode: SpeedMode) = viewModelScope.launch { prefsRepo.setSpeedMode(mode) }
+    fun setMasterPrompt(prompt: String) = viewModelScope.launch { prefsRepo.setMasterPrompt(prompt) }
     fun selectTheme(themeId: String, particleId: String?) = viewModelScope.launch { prefsRepo.setTheme(themeId, particleId) }
     fun setThemeScheduleMode(mode: ThemeScheduleMode) = viewModelScope.launch { prefsRepo.setThemeScheduleMode(mode) }
     fun saveCustomTheme(p: Long, s: Long, bg: Long, b: Float, g: Float) = viewModelScope.launch { prefsRepo.saveCustomTheme(p, s, bg, b, g) }
@@ -675,24 +770,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun updateVoiceSettings(l: AssistantLanguage, v: String, p: Float, s: Float, vol: Float, url: String) =
         viewModelScope.launch { prefsRepo.setVoicePreferences(l, v, p, s, vol, url) }
     fun updateAvatarAppearance(config: AvatarAppearanceConfig) = viewModelScope.launch { prefsRepo.setAvatarAppearance(config) }
-    fun updateAiConfig(p: AiProviderType, gm: String, gvm: String, orm: String, orvm: String, temp: Float, maxT: Int) =
-        viewModelScope.launch { prefsRepo.setAiConfiguration(p, gm, gvm, orm, orvm, temp, maxT) }
     fun setVoiceResponsesEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setVoiceResponsesEnabled(enabled) }
     fun setConfirmSensitiveActions(enabled: Boolean) = viewModelScope.launch { prefsRepo.setConfirmSensitiveActions(enabled) }
     fun setSaveChatHistory(enabled: Boolean) = viewModelScope.launch { prefsRepo.setPrivacyAndBackground(saveHistory = enabled) }
     fun setStrictPrivacyMode(enabled: Boolean) = viewModelScope.launch { prefsRepo.setPrivacyAndBackground(strictMode = enabled) }
     fun clearChatMemory() = viewModelScope.launch(Dispatchers.IO) { conversationDao.clearAll() }
+    fun clearUsageHistory() = viewModelScope.launch(Dispatchers.IO) { usageSessionDao.clearAll() }
     fun clearActionLogs() = viewModelScope.launch(Dispatchers.IO) { actionLogRepo.clear() }
-    fun wipeApiKeys() = viewModelScope.launch { keyStore.clearAllKeys() }
     fun resetAllPreferences() = viewModelScope.launch { prefsRepo.resetAllPreferences() }
 
     fun buildMemoryExportJson(): String {
         val root = JSONObject()
-        root.put("app", "JARVIS AI v2.0 Ultimate")
+        root.put("app", "JARVIS AI v2.1 Gemini")
         root.put("exportedAt", System.currentTimeMillis())
         val msgs = JSONArray()
         chatMessages.value.forEach { m ->
             msgs.put(JSONObject().apply {
+                put("sessionId", m.sessionId)
+                put("subject", m.subject)
                 put("role", m.role)
                 put("content", m.content)
                 put("timestamp", m.timestamp)
@@ -846,12 +941,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun speakIfEnabled(text: String) {
         if (userPrefs.value.voiceResponsesEnabled) {
-            femaleVoiceManager.speak(text)
+            val cleaned = SpeechCleaner.forSpeech(text)
+            if (cleaned.isNotBlank()) {
+                femaleVoiceManager.speak(cleaned)
+            }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        commitCurrentUsageSession()
         telemetryProvider.unregister()
         femaleVoiceManager.release()
     }

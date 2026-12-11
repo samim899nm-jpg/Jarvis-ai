@@ -69,26 +69,27 @@ enum class JarvisCoreState(val label: String) {
 fun NeonGlassCard(
     modifier: Modifier = Modifier,
     borderColor: Color? = null,
-    cornerRadius: Dp = 18.dp,
+    cornerRadius: Dp = 20.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val theme = LocalJarvisTheme.current
+    val isDark = com.example.ui.theme.LocalIsDarkTheme.current
     val resolvedBorder = borderColor ?: theme.primaryNeon
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius),
-        color = theme.glassTint.copy(alpha = 0.78f),
+        color = if (isDark) theme.glassTint.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.90f),
         border = BorderStroke(
             width = 1.dp,
             brush = Brush.linearGradient(
                 colors = listOf(
-                    resolvedBorder.copy(alpha = theme.borderAlpha),
+                    resolvedBorder.copy(alpha = if (isDark) theme.borderAlpha else 0.75f),
                     theme.secondaryNeon.copy(alpha = theme.borderAlpha * 0.45f),
-                    resolvedBorder.copy(alpha = theme.borderAlpha * 0.75f)
+                    resolvedBorder.copy(alpha = theme.borderAlpha * 0.80f)
                 )
             )
         ),
-        tonalElevation = 4.dp
+        tonalElevation = if (isDark) 4.dp else 2.dp
     ) {
         Column(
             modifier = Modifier.padding(16.dp),

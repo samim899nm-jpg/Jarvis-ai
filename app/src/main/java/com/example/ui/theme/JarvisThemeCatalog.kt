@@ -29,6 +29,19 @@ object JarvisThemeCatalog {
 
     val allThemes: List<JarvisThemeSpec> = listOf(
         JarvisThemeSpec(
+            id = "neon_obsidian",
+            name = "Neon Obsidian",
+            category = "Stark & Cyber",
+            primaryNeon = Color(0xFF39FF14),
+            secondaryNeon = Color(0xFF00FFA3),
+            tertiaryNeon = Color(0xFFB6FF00),
+            bgTop = Color(0xFF000000),
+            bgBottom = Color(0xFF03140A),
+            glassTint = Color(0xFF071E11),
+            glowStrength = 0.95f,
+            defaultParticlePresetId = "NEURAL_WEB"
+        ),
+        JarvisThemeSpec(
             id = "cyber_blue",
             name = "Cyber Blue",
             category = "Stark & Cyber",
