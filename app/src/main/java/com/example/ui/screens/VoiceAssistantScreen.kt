@@ -61,6 +61,7 @@ import com.example.voice.FemaleVoiceUiState
 fun VoiceAssistantScreen(
     voiceState: FemaleVoiceUiState,
     fgServiceState: VoiceForegroundServiceState,
+    overlayRunning: Boolean,
     onToggleListening: () -> Unit,
     onContinuousModeChanged: (Boolean) -> Unit,
     onUpdateVoiceSettings: (
@@ -77,6 +78,7 @@ fun VoiceAssistantScreen(
     onRefreshVoices: () -> Unit,
     onStartForegroundService: () -> Unit,
     onStopForegroundService: () -> Unit,
+    onToggleFloatingOverlay: () -> Unit,
     onSubmitTranscript: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -345,6 +347,15 @@ fun VoiceAssistantScreen(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Battery")
                 }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(
+                onClick = onToggleFloatingOverlay,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_floating_hud_btn")
+            ) {
+                Text(if (overlayRunning) "Stop Floating Vision HUD" else "Launch Floating Vision HUD Over Apps")
             }
         }
 

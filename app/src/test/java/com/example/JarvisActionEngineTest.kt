@@ -56,4 +56,25 @@ class JarvisActionEngineTest {
         val res = ActionAllowlistValidator.validateRawInputSafety("   ")
         assertFalse(res.isAllowed)
     }
+
+    @Test
+    fun parsesWebsiteSearchAndBengaliCommands() = runTest {
+        val site = interpreter.interpretCommand("Jarvis, open github.com")
+        assertTrue(site.isAllowed)
+        assertEquals(AllowlistedActionId.OPEN_WEBSITE, site.action?.actionId)
+        assertEquals("github.com", site.action?.parameters?.get("url"))
+
+        val search = interpreter.interpretCommand("Jarvis, search Kotlin Jetpack Compose tutorial")
+        assertTrue(search.isAllowed)
+        assertEquals(AllowlistedActionId.WEB_SEARCH, search.action?.actionId)
+
+        val bnTorch = interpreter.interpretCommand("টর্চ অন করো")
+        assertTrue(bnTorch.isAllowed)
+        assertEquals(AllowlistedActionId.TOGGLE_FLASHLIGHT, bnTorch.action?.actionId)
+        assertEquals("on", bnTorch.action?.parameters?.get("state"))
+
+        val bnCam = interpreter.interpretCommand("ক্যামেরা খোলো")
+        assertTrue(bnCam.isAllowed)
+        assertEquals(AllowlistedActionId.OPEN_CAMERA, bnCam.action?.actionId)
+    }
 }

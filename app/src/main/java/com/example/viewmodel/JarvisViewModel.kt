@@ -41,7 +41,10 @@ import com.example.model.PendingConfirmation
 import com.example.model.PermissionStatusItem
 import com.example.model.StructuredAction
 import com.example.model.VerificationStatus
+import com.example.services.FloatingOverlayState
+import com.example.services.JarvisFloatingOverlayService
 import com.example.services.JarvisNotificationListenerService
+import com.example.services.JarvisTaskNotifier
 import com.example.services.JarvisVoiceForegroundService
 import com.example.services.VoiceForegroundServiceState
 import com.example.ui.components.JarvisCoreState
@@ -133,6 +136,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     val voiceState: StateFlow<FemaleVoiceUiState> = femaleVoiceManager.state
     val fgVoiceServiceState: StateFlow<VoiceForegroundServiceState> = JarvisVoiceForegroundService.serviceState
+    val overlayState: StateFlow<FloatingOverlayState> = JarvisFloatingOverlayService.overlayState
     val capturedNotifications: StateFlow<List<CapturedNotification>> = JarvisNotificationListenerService.notifications
 
     val recentLogs: StateFlow<List<ActionLogEntity>> = actionLogRepo.recentActions
@@ -351,6 +355,30 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun startForegroundVoiceService() = JarvisVoiceForegroundService.startService(appContext)
     fun stopForegroundVoiceService() = JarvisVoiceForegroundService.stopService(appContext)
 
+    fun toggleFloatingOverlay() {
+        if (overlayState.value.isRunning) {
+            JarvisFloatingOverlayService.stopOverlay(appContext)
+            JarvisTaskNotifier.notifyAction(appContext, "Floating HUD", "Background Vision HUD stopped.")
+            return
+        }
+        if (!android.provider.Settings.canDrawOverlays(appContext)) {
+            openSystemSettings(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+            JarvisTaskNotifier.notifyAction(
+                appContext,
+                "Overlay Permission Needed",
+                "Allow 'Display over other apps' so JARVIS can hover over other apps.",
+                isError = true
+            )
+            return
+        }
+        JarvisFloatingOverlayService.startOverlay(appContext)
+        JarvisTaskNotifier.notifyAction(
+            appContext,
+            "Vision Floating HUD Active",
+            "Floating orb active over all apps for voice, screen reading, and code error fixes."
+        )
+    }
+
     fun speakCleanText(text: String) {
         val cleaned = SpeechCleaner.forSpeech(text)
         if (cleaned.isNotBlank()) {
@@ -566,6 +594,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             )
             if (errorMsg == null) {
                 speakIfEnabled(finalReply.take(750))
+            } else {
+                JarvisTaskNotifier.notifyAction(
+                    context = appContext,
+                    title = "Gemini Chat Error",
+                    message = finalReply,
+                    isError = true
+                )
             }
         }
     }
@@ -637,6 +672,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 avatarState = if (err != null) AvatarState.ERROR else AvatarState.IDLE,
                 coreState = if (err != null) JarvisCoreState.ERROR else JarvisCoreState.IDLE
             )
+            JarvisTaskNotifier.notifyAction(
+                context = appContext,
+                title = if (err != null) "Vision Error" else "Vision Scan Complete",
+                message = result,
+                copyText = if (err == null) result else null,
+                isError = err != null
+            )
             if (err == null) speakIfEnabled(result.take(500))
         }
     }
@@ -678,11 +720,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     is AiStreamEvent.Error -> err = ev.message
                 }
             }
+            val summaryOut = err?.let { "Browser AI Error: $it" } ?: sb.toString()
             _aiState.value = _aiState.value.copy(
                 isAnalyzingBrowser = false,
-                browserSummary = err?.let { "Browser AI Error: $it" } ?: sb.toString(),
-                avatarState = AvatarState.IDLE,
-                coreState = JarvisCoreState.IDLE
+                browserSummary = summaryOut,
+                avatarState = if (err != null) AvatarState.ERROR else AvatarState.IDLE,
+                coreState = if (err != null) JarvisCoreState.ERROR else JarvisCoreState.IDLE
+            )
+            JarvisTaskNotifier.notifyAction(
+                context = appContext,
+                title = if (err != null) "Web Summary Error" else "Web Summary Ready",
+                message = summaryOut,
+                copyText = if (err == null) summaryOut else null,
+                isError = err != null
             )
         }
     }
@@ -724,13 +774,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     is AiStreamEvent.Error -> err = ev.message
                 }
             }
+            val finalCodeOut = err?.let { "Coding AI Error: $it" } ?: sb.toString()
             _aiState.value = _aiState.value.copy(
                 isCodingAiBusy = false,
-                codingAiResponse = err?.let { "Coding AI Error: $it" } ?: sb.toString(),
+                codingAiResponse = finalCodeOut,
                 avatarState = AvatarState.IDLE,
                 coreState = JarvisCoreState.IDLE
             )
+            if (taskLabel.equals("Auto-Fix & Apply", ignoreCase = true) && err == null) {
+                val extracted = extractPrimaryCodeBlock(finalCodeOut)
+                val activeId = codingController.selectedFileId.value
+                if (activeId > 0L && extracted.isNotBlank()) {
+                    codingController.updateFileContent(activeId, extracted, saveHistory = true)
+                }
+            }
+            JarvisTaskNotifier.notifyAction(
+                context = appContext,
+                title = if (err != null) "Coding AI Error" else "Coding $taskLabel Done",
+                message = finalCodeOut,
+                copyText = if (err == null) extractPrimaryCodeBlock(finalCodeOut).ifBlank { finalCodeOut } else null,
+                isError = err != null
+            )
         }
+    }
+
+    private fun extractPrimaryCodeBlock(markdown: String): String {
+        val m = Regex("```[a-zA-Z0-9_+-]*\\n([\\s\\S]*?)```").find(markdown)
+        return m?.groupValues?.getOrNull(1)?.trim() ?: markdown.trim()
     }
 
     private suspend fun saveAssistantMessage(text: String, sessionId: Long, subject: String, model: String) {
@@ -924,6 +994,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         )
         refreshSystemSnapshot()
         speakIfEnabled(outcome.spokenResponse)
+        JarvisTaskNotifier.notifyAction(
+            context = appContext,
+            title = outcome.title,
+            message = outcome.detail,
+            isError = outcome.verificationStatus == VerificationStatus.FAILED || outcome.verificationStatus == VerificationStatus.BLOCKED
+        )
         withContext(Dispatchers.IO) {
             actionLogRepo.record(
                 ActionLogEntity(

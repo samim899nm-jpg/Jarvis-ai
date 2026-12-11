@@ -127,6 +127,8 @@ class AndroidDeviceController(
             )
             AllowlistedActionId.OPEN_YOUTUBE -> appController.openYouTube()
             AllowlistedActionId.SEARCH_YOUTUBE -> appController.searchYouTube(params["query"].orEmpty())
+            AllowlistedActionId.OPEN_WEBSITE -> appController.openWebsite(params["url"].orEmpty())
+            AllowlistedActionId.WEB_SEARCH -> appController.searchWeb(params["query"].orEmpty())
             AllowlistedActionId.GET_BATTERY_STATUS -> buildBatteryOutcome()
             AllowlistedActionId.SET_ALARM -> appController.setAlarm(
                 params["hour"]?.toIntOrNull() ?: 7,

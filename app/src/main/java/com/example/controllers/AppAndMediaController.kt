@@ -319,6 +319,42 @@ class AppAndMediaController(
         )
     }
 
+    fun openWebsite(rawUrl: String): ExecutionOutcome {
+        val clean = rawUrl.trim()
+        val resolved = when {
+            clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> clean
+            clean.contains(".") && !clean.contains(" ") -> "https://$clean"
+            else -> "https://www.google.com/search?q=${Uri.encode(clean)}"
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(resolved)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafeActivity(
+            actionId = AllowlistedActionId.OPEN_WEBSITE.name,
+            intent = webIntent,
+            title = "Website Opened",
+            detail = "Opened $resolved in browser.",
+            status = VerificationStatus.VERIFIED,
+            spoken = "Opening $clean."
+        )
+    }
+
+    fun searchWeb(query: String): ExecutionOutcome {
+        val cleanQuery = query.trim().ifBlank { "latest technology" }
+        val url = "https://www.google.com/search?q=${Uri.encode(cleanQuery)}"
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafeActivity(
+            actionId = AllowlistedActionId.WEB_SEARCH.name,
+            intent = webIntent,
+            title = "Web Search",
+            detail = "Searched the web for \"$cleanQuery\".",
+            status = VerificationStatus.VERIFIED,
+            spoken = "Searching the web for $cleanQuery."
+        )
+    }
+
     fun setAlarm(hour: Int, minute: Int, label: String): ExecutionOutcome {
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))

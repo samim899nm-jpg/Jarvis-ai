@@ -438,6 +438,22 @@ fun CodingStudioScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Debug")
                 }
+                Button(
+                    onClick = {
+                        onRunAiCodingTask(
+                            "Auto-Fix & Apply",
+                            codeBuffer,
+                            activeLang,
+                            "Fix all syntax, logic, or runtime errors and return ONLY the complete corrected ${activeLang.label} code inside one code block."
+                        )
+                    },
+                    enabled = !isAiCodingBusy,
+                    modifier = Modifier.testTag("studio_autofix_btn")
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Auto-Fix & Apply")
+                }
                 OutlinedButton(
                     onClick = { onRunAiCodingTask("Explain", codeBuffer, activeLang, "Explain how this code works line by line.") },
                     enabled = !isAiCodingBusy

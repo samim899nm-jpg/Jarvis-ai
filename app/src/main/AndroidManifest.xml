@@ -100,6 +100,16 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+        <!-- Floating Vision & Voice Assistant Overlay Service -->
+        <service
+            android:name=".services.JarvisFloatingOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <receiver
+            android:name=".services.JarvisNotificationActionReceiver"
+            android:exported="false" />
+
         <!-- User-approved Accessibility Service for explicit Home / Recents / Back / Shade actions -->
         <service
             android:name=".services.JarvisAccessibilityService"

@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Jarvis</string>
     <string name="accessibility_service_label">Jarvis Device Control Helper</string>
-    <string name="accessibility_service_description">Executes only explicit user-requested global navigation actions (Home, Recents, Back, Notifications, Quick Settings). Never reads passwords, banking screens, or private text.</string>
+    <string name="accessibility_service_description">Executes explicit user-triggered navigation, screen context reading (excluding passwords), tap, scroll, and code paste actions when requested via JARVIS Voice or Floating Vision Overlay.</string>
     <string name="notification_listener_label">Jarvis Notification Reader</string>
     <string name="ai_sample_notice">Gemini AI powered by Firebase AI Logic with App Check verification and local Android device control.</string>
     <string name="nav_hud">Home</string>

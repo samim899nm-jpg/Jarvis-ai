@@ -132,6 +132,7 @@ fun JarvisApp(
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val fgVoiceState by viewModel.fgVoiceServiceState.collectAsStateWithLifecycle()
+    val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
     val recentLogs by viewModel.recentLogs.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val usageSessions by viewModel.usageSessions.collectAsStateWithLifecycle()
@@ -362,9 +363,11 @@ fun JarvisApp(
                                             avatarConfig = userPrefs.avatarConfig,
                                             geminiHealthMessage = aiState.geminiHealthMessage,
                                             isTestingGemini = aiState.isTestingGemini,
+                                            overlayRunning = overlayState.isRunning,
                                             onCommandChanged = viewModel::updateCommandInput,
                                             onSubmitCommand = { viewModel.handleUnifiedUserInput(it) },
                                             onToggleVoice = handleToggleVoice,
+                                            onToggleFloatingOverlay = viewModel::toggleFloatingOverlay,
                                             onToggleDarkMode = { viewModel.setDarkTheme(!userPrefs.isDarkTheme) },
                                             onOpenSubjectChat = { subj, lang ->
                                                 viewModel.startSubjectChatSession(subj, lang)
@@ -461,6 +464,7 @@ fun JarvisApp(
                                         VoiceAssistantScreen(
                                             voiceState = voiceState,
                                             fgServiceState = fgVoiceState,
+                                            overlayRunning = overlayState.isRunning,
                                             onToggleListening = handleToggleVoice,
                                             onContinuousModeChanged = viewModel::setContinuousVoiceMode,
                                             onUpdateVoiceSettings = viewModel::updateVoiceSettings,
@@ -470,6 +474,7 @@ fun JarvisApp(
                                             onRefreshVoices = viewModel::refreshVoices,
                                             onStartForegroundService = viewModel::startForegroundVoiceService,
                                             onStopForegroundService = viewModel::stopForegroundVoiceService,
+                                            onToggleFloatingOverlay = viewModel::toggleFloatingOverlay,
                                             onSubmitTranscript = { viewModel.handleUnifiedUserInput(it) }
                                         )
                                     }

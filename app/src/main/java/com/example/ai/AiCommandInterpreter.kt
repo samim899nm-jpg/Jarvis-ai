@@ -528,7 +528,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "[Sample AI] Checking captured notifications."
                 )
 
-            cleaned.contains("camera") ->
+            cleaned.contains("camera") || cleaned.contains("ক্যামেরা") || cleaned.contains("कैमरा") ->
                 Triple(
                     "OPEN_CAMERA",
                     StructuredAction(
@@ -536,8 +536,60 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                         category = ActionCategory.APP_CONTROL,
                         summary = "Open system Camera"
                     ),
-                    "[Sample AI] Launching Camera."
+                    "Launching Camera."
                 )
+
+            cleaned.contains("টর্চ") || cleaned.contains("ফ্ল্যাশ") -> {
+                val off = cleaned.contains("বন্ধ") || cleaned.contains("অফ") || cleaned.contains("off")
+                val state = if (off) "off" else "on"
+                Triple(
+                    "CONTROL_FLASHLIGHT",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.TOGGLE_FLASHLIGHT,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf("state" to state),
+                        summary = "Set flashlight state: $state"
+                    ),
+                    "Flashlight $state."
+                )
+            }
+
+            (cleaned.startsWith("open ") || cleaned.startsWith("go to ") || cleaned.startsWith("visit ")) &&
+                (cleaned.contains("http://") || cleaned.contains("https://") ||
+                    Regex("\\b[a-z0-9-]+\\.(com|org|net|io|dev|in|bd|ai|co)\\b").containsMatchIn(cleaned)) -> {
+                val targetUrl = original
+                    .replace(Regex("^(hey\\s+|ok\\s+)?jarvis[,:\\s]*", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("^(open|go to|visit)\\s+", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                Triple(
+                    "OPEN_WEBSITE",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_WEBSITE,
+                        category = ActionCategory.UTILITY,
+                        parameters = mapOf("url" to targetUrl),
+                        summary = "Open website: $targetUrl"
+                    ),
+                    "Opening $targetUrl."
+                )
+            }
+
+            cleaned.startsWith("google ") || cleaned.startsWith("search web ") ||
+                cleaned.startsWith("search for ") || cleaned.startsWith("search ") -> {
+                val q = original
+                    .replace(Regex("^(hey\\s+|ok\\s+)?jarvis[,:\\s]*", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("^(google|search web|search for|search)\\s+", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                Triple(
+                    "WEB_SEARCH",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.WEB_SEARCH,
+                        category = ActionCategory.UTILITY,
+                        parameters = mapOf("query" to q),
+                        summary = "Web search for \"$q\""
+                    ),
+                    "Searching the web for $q."
+                )
+            }
 
             cleaned.startsWith("open ") || cleaned.startsWith("launch ") -> {
                 val appQuery = cleaned
@@ -552,7 +604,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                         parameters = mapOf("appName" to appQuery),
                         summary = "Launch installed app: $appQuery"
                     ),
-                    "[Sample AI] Searching and launching $appQuery."
+                    "Searching and launching $appQuery."
                 )
             }
 
@@ -570,14 +622,14 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                         parameters = mapOf("query" to appQuery),
                         summary = "Search installed applications for \"$appQuery\""
                     ),
-                    "[Sample AI] Searching installed apps for $appQuery."
+                    "Searching installed apps for $appQuery."
                 )
             }
 
             else -> Triple(
                 "UNMAPPED_COMMAND",
                 null,
-                "[Sample AI] Command not matched to an allowlisted device action. Try 'open YouTube', 'turn on flashlight', 'increase brightness', or 'what is my battery percentage?'."
+                "Command not matched to an allowlisted device action."
             )
         }
     }

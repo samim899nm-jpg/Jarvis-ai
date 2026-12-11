@@ -84,9 +84,11 @@ fun HomeDashboardScreen(
     avatarConfig: AvatarAppearanceConfig,
     geminiHealthMessage: String,
     isTestingGemini: Boolean,
+    overlayRunning: Boolean,
     onCommandChanged: (String) -> Unit,
     onSubmitCommand: (String) -> Unit,
     onToggleVoice: () -> Unit,
+    onToggleFloatingOverlay: () -> Unit,
     onToggleDarkMode: () -> Unit,
     onOpenSubjectChat: (subject: String, lang: AssistantLanguage?) -> Unit,
     onStartVoiceCall: () -> Unit,
@@ -288,6 +290,56 @@ fun HomeDashboardScreen(
                     text = "LIVE",
                     style = MaterialTheme.typography.labelSmall,
                     color = theme.primaryNeon,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Background Floating Vision HUD Toggle Card
+        NeonGlassCard(
+            borderColor = if (overlayRunning) HudEmerald else theme.tertiaryNeon,
+            cornerRadius = 20.dp,
+            modifier = Modifier
+                .clickable { onToggleFloatingOverlay() }
+                .testTag("home_floating_hud_card")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Visibility,
+                        contentDescription = "Floating Vision HUD",
+                        tint = if (overlayRunning) HudEmerald else theme.tertiaryNeon
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "Background Vision Floating Orb",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (overlayRunning) {
+                                "Active over all apps • Voice, Screen Read & Code Fix Ready"
+                            } else {
+                                "Tap to hover JARVIS Vision & Coding Fix over other apps"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
+                    }
+                }
+                Text(
+                    text = if (overlayRunning) "ON" else "START",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (overlayRunning) HudEmerald else theme.tertiaryNeon,
                     fontWeight = FontWeight.Bold
                 )
             }

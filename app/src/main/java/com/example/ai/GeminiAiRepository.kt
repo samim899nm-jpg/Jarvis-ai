@@ -288,4 +288,111 @@ class GeminiAiRepository {
             false to (e.localizedMessage ?: "Connection failed")
         }
     }
+
+    /**
+     * Plans an executable Android/Coding/Vision action from natural language (Bengali, Hindi, English)
+     * plus visible screen context (from Accessibility or Vision).
+     */
+    suspend fun planVisionOrTaskAction(
+        userCommand: String,
+        screenContext: String,
+        activePackage: String,
+        imageBitmap: Bitmap? = null,
+        language: AssistantLanguage = AssistantLanguage.AUTO
+    ): GeminiActionPlan {
+        val langNote = when (language) {
+            AssistantLanguage.BENGALI -> "Write spokenReply in natural Bengali."
+            AssistantLanguage.HINDI -> "Write spokenReply in natural Hindi."
+            AssistantLanguage.ENGLISH -> "Write spokenReply in clear English."
+            AssistantLanguage.AUTO -> "Match the user's language (Bengali, Hindi, or English) for spokenReply."
+        }
+        val sys = """
+            You are JARVIS, an autonomous Android AI controller and coding assistant running in background Vision mode.
+            Analyze the user's request and visible screen context from active app "$activePackage".
+            $langNote
+            Respond ONLY with valid raw JSON (no markdown fences) containing these exact keys:
+            {
+              "actionType": "ONE_OF(OPEN_APP,OPEN_WEBSITE,WEB_SEARCH,CLICK_TEXT,SCROLL_DOWN,SCROLL_UP,GO_HOME,GO_BACK,OPEN_RECENTS,TOGGLE_FLASHLIGHT,SET_BRIGHTNESS,ADJUST_VOLUME,SET_ALARM,FIX_CODE_ON_SCREEN,INSERT_TEXT,ANSWER_ONLY)",
+              "target": "app name / url / search query / exact button text / brightness 5-100 / on|off / up|down",
+              "codeOrText": "if actionType is FIX_CODE_ON_SCREEN or INSERT_TEXT, put complete corrected runnable code or text here; otherwise empty string",
+              "spokenReply": "concise natural spoken reply explaining what was fixed, seen, or done"
+            }
+            Rules:
+            - If the user asks to fix an error on screen or write/complete code in another app, choose FIX_CODE_ON_SCREEN or INSERT_TEXT and put complete clean code in codeOrText.
+            - If user wants to tap/click something visible in screenContext, choose CLICK_TEXT with exact visible label in target.
+            - If user asks to open a site or search internet, choose OPEN_WEBSITE (full URL) or WEB_SEARCH (query).
+            - Never invent shell commands.
+        """.trimIndent()
+
+        val plannerPrimary = createModel(PRIMARY_MODEL, ThinkingLevel.LOW, sys, 0.25f, 2400)
+        val plannerFallback = createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, sys, 0.25f, 2400)
+
+        val promptText = buildString {
+            appendLine("User Request: ${userCommand.ifBlank { "Analyze what is on my screen and fix any error if present." }}")
+            if (screenContext.isNotBlank()) {
+                appendLine("\nVisible Screen Context ($activePackage):")
+                appendLine(screenContext.take(4000))
+            }
+        }
+
+        val req = content(role = "user") {
+            if (imageBitmap != null) image(imageBitmap)
+            text(promptText)
+        }
+
+        return try {
+            val (rawText, _) = runWithFallback(plannerPrimary, plannerFallback) { model, id ->
+                val res = model.generateContent(req)
+                (res.text ?: "") to id
+            }
+            parseActionPlanJson(rawText)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "planVisionOrTaskAction failed", e)
+            GeminiActionPlan(
+                actionType = "ANSWER_ONLY",
+                target = "",
+                codeOrText = "",
+                spokenReply = "Gemini planner error: ${e.localizedMessage ?: "Network unavailable"}"
+            )
+        }
+    }
+
+    private fun parseActionPlanJson(raw: String): GeminiActionPlan {
+        val cleaned = raw
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            val jsonSlice = cleaned.substring(start, end + 1)
+            runCatching {
+                val obj = org.json.JSONObject(jsonSlice)
+                return GeminiActionPlan(
+                    actionType = obj.optString("actionType", "ANSWER_ONLY").uppercase(),
+                    target = obj.optString("target", ""),
+                    codeOrText = obj.optString("codeOrText", ""),
+                    spokenReply = obj.optString("spokenReply", "Done.")
+                )
+            }
+        }
+        return GeminiActionPlan(
+            actionType = "ANSWER_ONLY",
+            target = "",
+            codeOrText = "",
+            spokenReply = cleaned.ifBlank { "Completed." }
+        )
+    }
 }
+
+data class GeminiActionPlan(
+    val actionType: String,
+    val target: String,
+    val codeOrText: String,
+    val spokenReply: String
+)
+

@@ -57,6 +57,8 @@ enum class AllowlistedActionId {
     MEDIA_PREVIOUS,
     OPEN_YOUTUBE,
     SEARCH_YOUTUBE,
+    OPEN_WEBSITE,
+    WEB_SEARCH,
     GET_BATTERY_STATUS,
     SET_ALARM,
     OPEN_CAMERA,
