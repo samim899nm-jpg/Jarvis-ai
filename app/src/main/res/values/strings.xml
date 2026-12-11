@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Jarvis</string>
+    <string name="accessibility_service_label">Jarvis Device Control Helper</string>
+    <string name="accessibility_service_description">Executes only explicit user-requested global navigation actions (Home, Recents, Back, Notifications, Quick Settings). Never reads passwords, banking screens, or private text.</string>
+    <string name="notification_listener_label">Jarvis Notification Reader</string>
+    <string name="ai_sample_notice">Sample AI Mode: Cloud natural-language reasoning requires Firebase AI Logic. Showing sample intent preview with real allowlisted local execution.</string>
+    <string name="nav_hud">HUD</string>
+    <string name="nav_controls">Controls</string>
+    <string name="nav_apps">Apps &amp; Comms</string>
+    <string name="nav_system">System</string>
+    <string name="command_hint">Ask Jarvis (e.g., "turn on flashlight", "open YouTube")</string>
+</resources>

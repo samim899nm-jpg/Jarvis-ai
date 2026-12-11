@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis",
+  "description": "Advanced personal Android voice-controlled assistant and device control dashboard",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
