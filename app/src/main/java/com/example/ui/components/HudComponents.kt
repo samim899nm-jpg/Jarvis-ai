@@ -93,15 +93,18 @@ fun Modifier.hudGridBackground(): Modifier = this.drawBehind {
 @Composable
 fun HudPanelCard(
     modifier: Modifier = Modifier,
-    borderColor: Color = HudOutlineBright,
-    containerColor: Color = HudSurface,
+    borderColor: Color? = null,
+    containerColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val activeTheme = com.example.ui.theme.LocalJarvisTheme.current
+    val resolvedBorder = borderColor ?: activeTheme.primaryNeon
+    val resolvedContainer = containerColor ?: activeTheme.glassTint
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = containerColor.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.7f)),
+        color = resolvedContainer.copy(alpha = 0.84f),
+        border = BorderStroke(1.dp, resolvedBorder.copy(alpha = activeTheme.borderAlpha)),
         tonalElevation = 2.dp
     ) {
         Column(

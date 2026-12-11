@@ -19,3 +19,8 @@ debug.keystore
 debug.keystore.base64
 .android-preview/
 .build-outputs/
+.aistudio/
+app/build/
+public/
+*.apk
+*.aab
