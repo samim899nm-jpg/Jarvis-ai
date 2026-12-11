@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.jarviscontrol.xqkvmw"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "2.1 Gemini"
+    versionCode = 4
+    versionName = "2.2.1 Vision"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
