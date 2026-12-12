@@ -15,9 +15,9 @@ android {
   defaultConfig {
     applicationId = "com.aistudio.jarviscontrol.xqkvmw"
     minSdk = 24
-    targetSdk = 36
-    versionCode = 4
-    versionName = "2.2.1 Vision"
+    targetSdk = 34
+    versionCode = 5
+    versionName = "2.2.2 Vision"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -67,6 +67,11 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
   }
 }
 
