@@ -1,21 +1,35 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep all JARVIS application classes, models, services, and UI intact
+-keep class com.example.** { *; }
+-keepclassmembers class com.example.** { *; }
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep AndroidManifest components and reflection targets
+-keep public class * extends android.app.Activity
+-keep public class * extends android.app.Service
+-keep public class * extends android.content.BroadcastReceiver
+-keep public class * extends android.content.ContentProvider
+-keep public class * extends android.accessibilityservice.AccessibilityService
+-keep public class * extends android.service.notification.NotificationListenerService
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Room database & entities
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class * { *; }
+-dontwarn androidx.room.paging.**
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Kotlin Metadata & Coroutines & Serialization
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations
+-keep class kotlin.Metadata { *; }
+-keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
+-keepclassmembers class **$Companion { *** serializer(...); }
+
+# Keep Firebase AI Logic, App Check, Recaptcha & Play Services
+-keep class com.google.firebase.** { *; }
+-keep class com.google.android.gms.** { *; }
+-keep class com.google.android.recaptcha.** { *; }
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
+-dontwarn org.slf4j.**
+-dontwarn okhttp3.**
+-dontwarn io.ktor.**
+
+# Keep line numbers for clean stack traces
+-keepattributes SourceFile,LineNumberTable
