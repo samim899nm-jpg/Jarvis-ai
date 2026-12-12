@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.webkit.WebView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -153,6 +158,7 @@ fun CodingStudioScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -483,8 +489,43 @@ fun CodingStudioScreen(
             if (aiCodingResponse.isNotBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(aiCodingResponse, style = MaterialTheme.typography.bodyMedium)
+                if (!isAiCodingBusy) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("JARVIS Code", aiCodingResponse))
+                                exportNotice = "Copied AI coding output to clipboard."
+                            }
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy Output")
+                        }
+                        Button(
+                            onClick = {
+                                val m = Regex("```[a-zA-Z0-9_+-]*\\n([\\s\\S]*?)```").find(aiCodingResponse)
+                                val extracted = m?.groupValues?.getOrNull(1)?.trim() ?: aiCodingResponse.trim()
+                                if (extracted.isNotBlank()) {
+                                    codeBuffer = extracted
+                                    activeFile?.let { onUpdateFileContent(it.id, extracted, true) }
+                                    exportNotice = "Applied AI code directly to editor."
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Apply to Editor")
+                        }
+                    }
+                }
             }
         }
+        Spacer(modifier = Modifier.height(16.dp))
     }
 
     if (showNewProjectDialog) {

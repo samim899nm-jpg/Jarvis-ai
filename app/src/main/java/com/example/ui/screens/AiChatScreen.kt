@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +37,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -75,6 +78,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -90,6 +94,7 @@ import com.example.model.AvatarAppearanceConfig
 import com.example.model.AvatarState
 import com.example.ui.components.NeonGlassCard
 import com.example.ui.components.VoiceReactorButton
+import com.example.ui.theme.HudAmber
 import com.example.ui.theme.HudEmerald
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.LocalJarvisTheme
@@ -111,14 +116,18 @@ fun AiChatScreen(
     activeSubject: String,
     streamingText: String,
     isStreaming: Boolean,
+    lastChatError: String? = null,
+    isAppCheckOrAuthError: Boolean = false,
     speedMode: SpeedMode,
     voiceResponsesEnabled: Boolean,
     language: AssistantLanguage,
     avatarState: AvatarState,
     avatarConfig: AvatarAppearanceConfig,
     voiceState: FemaleVoiceUiState,
+    isImeVisible: Boolean = false,
     onBackHome: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenApiKeysSettings: () -> Unit = {},
     onStartVoiceCall: () -> Unit,
     onCycleSpeedMode: () -> Unit,
     onToggleVoiceResponses: () -> Unit,
@@ -211,9 +220,10 @@ fun AiChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = 68.dp)
+            .imePadding()
+            .padding(bottom = if (isImeVisible) 4.dp else 72.dp)
     ) {
-        // Modern ChatGPT / WhatsApp style Header from MainActivity_9b607115.java
+        // Modern Chat Header
         Surface(
             color = if (isDark) theme.glassTint.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.94f),
             tonalElevation = 4.dp,
@@ -222,12 +232,12 @@ fun AiChatScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
                     onClick = onBackHome,
-                    modifier = Modifier.testTag("chat_back_btn")
+                    modifier = Modifier.size(42.dp).testTag("chat_back_btn")
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = theme.primaryNeon)
                 }
@@ -235,20 +245,21 @@ fun AiChatScreen(
                 CartoonAvatarBadge(
                     avatarState = avatarState,
                     appearance = avatarConfig,
-                    size = 38.dp
+                    size = 34.dp
                 )
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Jarvis",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "Jarvis AI",
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Online • $activeSubject • Gemini",
+                        text = "$activeSubject • Gemini",
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.primaryNeon,
                         maxLines = 1,
@@ -265,16 +276,16 @@ fun AiChatScreen(
                         .testTag("chat_speed_pill")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Default.Bolt,
                             contentDescription = "Speed mode",
                             tint = theme.primaryNeon,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
-                        Spacer(modifier = Modifier.width(3.dp))
+                        Spacer(modifier = Modifier.width(2.dp))
                         Text(
                             text = speedMode.label,
                             style = MaterialTheme.typography.labelSmall,
@@ -286,26 +297,27 @@ fun AiChatScreen(
 
                 IconButton(
                     onClick = onOpenHistory,
-                    modifier = Modifier.testTag("chat_history_btn")
+                    modifier = Modifier.size(40.dp).testTag("chat_history_btn")
                 ) {
-                    Icon(Icons.Default.History, contentDescription = "Saved Chats", tint = theme.secondaryNeon)
+                    Icon(Icons.Default.History, contentDescription = "Saved Chats", tint = theme.secondaryNeon, modifier = Modifier.size(20.dp))
                 }
 
                 IconButton(
                     onClick = onStartVoiceCall,
-                    modifier = Modifier.testTag("chat_voice_call_btn")
+                    modifier = Modifier.size(40.dp).testTag("chat_voice_call_btn")
                 ) {
-                    Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = theme.primaryNeon)
+                    Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = theme.primaryNeon, modifier = Modifier.size(20.dp))
                 }
 
                 IconButton(
                     onClick = onToggleVoiceResponses,
-                    modifier = Modifier.testTag("chat_tts_toggle_btn")
+                    modifier = Modifier.size(40.dp).testTag("chat_tts_toggle_btn")
                 ) {
                     Icon(
                         imageVector = if (voiceResponsesEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                         contentDescription = "Toggle Spoken Replies",
-                        tint = if (voiceResponsesEnabled) theme.primaryNeon else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (voiceResponsesEnabled) theme.primaryNeon else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -460,6 +472,47 @@ fun AiChatScreen(
             item { Spacer(modifier = Modifier.height(6.dp)) }
         }
 
+        if (!lastChatError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = HudAmber.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, HudAmber.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clickable { onOpenApiKeysSettings() }
+                    .testTag("chat_error_key_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isAppCheckOrAuthError) {
+                            "App Check / Key issue? Tap to Add or Switch Gemini API Key."
+                        } else {
+                            lastChatError
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HudAmber,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "API KEYS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.primaryNeon,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
         // Attached Image Preview Chip
         attachedBitmap?.let { bmp ->
             Row(
@@ -538,6 +591,18 @@ fun AiChatScreen(
                     placeholder = { Text("Ask Jarvis...", maxLines = 1) },
                     singleLine = false,
                     maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (!isStreaming && (inputText.isNotBlank() || attachedBitmap != null)) {
+                                val textToSend = inputText
+                                val bmpToSend = attachedBitmap
+                                inputText = ""
+                                attachedBitmap = null
+                                onSendMessage(textToSend, bmpToSend)
+                            }
+                        }
+                    ),
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -720,36 +785,36 @@ private fun ChatBubbleItem(
                     ) {
                         IconButton(
                             onClick = { onCopy(message.content) },
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
                                 Icons.Default.ContentCopy,
                                 contentDescription = "Copy response",
                                 tint = theme.secondaryNeon,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         IconButton(
                             onClick = { onSpeak(message.content) },
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.VolumeUp,
                                 contentDescription = "Speak response",
                                 tint = theme.primaryNeon,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         if (canRegenerate) {
                             IconButton(
                                 onClick = onRegenerate,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Refresh,
                                     contentDescription = "Regenerate response",
                                     tint = theme.tertiaryNeon,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }

@@ -25,6 +25,17 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withTimeout
 
+enum class AiProviderMode(val id: String, val label: String) {
+    AUTO("auto", "Auto (Keys + Firebase)"),
+    CUSTOM_KEYS_ONLY("custom", "My Gemini API Keys"),
+    FIREBASE_ONLY("firebase", "Firebase AI Logic");
+
+    companion object {
+        fun fromId(id: String): AiProviderMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AUTO
+    }
+}
+
 enum class SpeedMode(val id: String, val label: String, val maxTokens: Int, val brevityHint: String) {
     FAST("fast", "Fast", 3600, "Give a thorough, clear explanation immediately."),
     MEDIUM("medium", "Medium", 2200, "Be clear, balanced, and step-by-step."),
@@ -45,7 +56,7 @@ enum class SpeedMode(val id: String, val label: String, val maxTokens: Int, val 
 sealed interface AiStreamEvent {
     data class Delta(val textChunk: String) : AiStreamEvent
     data class Completed(val fullText: String, val latencyMs: Long, val modelUsed: String) : AiStreamEvent
-    data class Error(val message: String) : AiStreamEvent
+    data class Error(val message: String, val isAuthOrAppCheckError: Boolean = false) : AiStreamEvent
 }
 
 data class ChatTurn(
@@ -56,8 +67,8 @@ data class ChatTurn(
 private const val TAG = "GeminiAiRepo"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 22_000L
+private const val FALLBACK_TIMEOUT_MS = 32_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -75,7 +86,8 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 
 class GeminiAiRepository {
 
-    // Lazily initialized on first inference so Firebase.ai never runs eagerly during construction
+    private val directClient = DirectGeminiRestClient()
+
     private val defaultPrimaryProbe by lazy {
         createModel(
             modelName = PRIMARY_MODEL,
@@ -165,6 +177,11 @@ class GeminiAiRepository {
         return false
     }
 
+    private fun isAppCheckFailureMessage(msg: String?): Boolean {
+        val lower = msg.orEmpty().lowercase()
+        return "app check" in lower || "appcheck" in lower || "403" in lower || "unauthenticated" in lower
+    }
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
@@ -174,7 +191,7 @@ class GeminiAiRepository {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, PRIMARY_MODEL) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model ($PRIMARY_MODEL) timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary model ($PRIMARY_MODEL) timed out; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -192,7 +209,11 @@ class GeminiAiRepository {
         userPrompt: String,
         imageBitmap: Bitmap? = null,
         temperature: Float = 0.65f,
-        maxTokens: Int = 2200
+        maxTokens: Int = 2200,
+        apiKeys: List<String> = emptyList(),
+        activeKeyIndex: Int = 0,
+        providerMode: AiProviderMode = AiProviderMode.AUTO,
+        onKeyRotated: ((Int) -> Unit)? = null
     ): Flow<AiStreamEvent> = flow {
         val start = System.currentTimeMillis()
         val effectiveTokens = if (userPrompt.contains("code", ignoreCase = true) ||
@@ -202,10 +223,55 @@ class GeminiAiRepository {
         } else {
             maxTokens
         }
+        val cleanKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }
 
+        // 1. Direct User Gemini API Keys Path (when mode is CUSTOM_KEYS_ONLY or keys exist in AUTO)
+        if (cleanKeys.isNotEmpty() && providerMode != AiProviderMode.FIREBASE_ONLY) {
+            val restAttempt = directClient.streamWithKeyRotation(
+                apiKeys = cleanKeys,
+                startKeyIndex = activeKeyIndex,
+                systemInstruction = systemInstruction,
+                history = history,
+                userPrompt = userPrompt,
+                imageBitmap = imageBitmap,
+                temperature = temperature,
+                maxTokens = effectiveTokens,
+                onDelta = { delta -> emit(AiStreamEvent.Delta(delta)) },
+                onKeyRotated = onKeyRotated
+            )
+            when (restAttempt) {
+                is DirectRestAttempt.Success -> {
+                    emit(
+                        AiStreamEvent.Completed(
+                            fullText = restAttempt.fullText,
+                            latencyMs = System.currentTimeMillis() - start,
+                            modelUsed = restAttempt.modelUsed
+                        )
+                    )
+                    return@flow
+                }
+                is DirectRestAttempt.Failure -> {
+                    if (providerMode == AiProviderMode.CUSTOM_KEYS_ONLY) {
+                        emit(AiStreamEvent.Error(restAttempt.message, isAuthOrAppCheckError = true))
+                        return@flow
+                    }
+                    Log.w(TAG, "Direct key rotation failed (${restAttempt.message}); trying Firebase AI Logic fallback.")
+                }
+            }
+        } else if (providerMode == AiProviderMode.CUSTOM_KEYS_ONLY) {
+            emit(
+                AiStreamEvent.Error(
+                    "No Gemini API keys saved. Add your Gemini API key in Settings -> Gemini API Keys.",
+                    isAuthOrAppCheckError = true
+                )
+            )
+            return@flow
+        }
+
+        // 2. Firebase AI Logic Path
         val primary = createModel(
             modelName = PRIMARY_MODEL,
-            level = ThinkingLevel.LOW, // gemini-4-hydrogen requires LOW/MEDIUM/HIGH (never MINIMAL)
+            level = ThinkingLevel.LOW,
             systemInstructionText = systemInstruction,
             temperature = temperature,
             maxTokens = effectiveTokens
@@ -261,11 +327,50 @@ class GeminiAiRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Gemini streaming failed", e)
-            emit(AiStreamEvent.Error(e.localizedMessage ?: "Gemini request failed."))
+            val rawMsg = e.localizedMessage ?: "Gemini request failed."
+            val appCheckIssue = isAppCheckFailureMessage(rawMsg)
+            val friendlyMsg = if (appCheckIssue) {
+                "Firebase App Check token rejected on this sideloaded APK. Add a free Gemini API Key in Settings (supports multiple backup keys with auto-failover) to chat right away!"
+            } else {
+                rawMsg
+            }
+            emit(AiStreamEvent.Error(friendlyMsg, isAuthOrAppCheckError = appCheckIssue))
         }
     }.flowOn(Dispatchers.IO)
 
-    suspend fun pingGeminiHealth(): Pair<Boolean, String> {
+    suspend fun pingGeminiHealth(
+        apiKeys: List<String> = emptyList(),
+        activeKeyIndex: Int = 0,
+        providerMode: AiProviderMode = AiProviderMode.AUTO,
+        onKeyRotated: ((Int) -> Unit)? = null
+    ): Pair<Boolean, String> {
+        val cleanKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }
+
+        if (cleanKeys.isNotEmpty() && providerMode != AiProviderMode.FIREBASE_ONLY) {
+            val start = System.currentTimeMillis()
+            when (
+                val res = directClient.generateUnaryWithKeyRotation(
+                    apiKeys = cleanKeys,
+                    startKeyIndex = activeKeyIndex,
+                    systemInstruction = "You are JARVIS.",
+                    userPrompt = "Reply with OK.",
+                    onKeyRotated = onKeyRotated
+                )
+            ) {
+                is DirectRestAttempt.Success -> {
+                    val elapsed = System.currentTimeMillis() - start
+                    return true to "Gemini Key Live (${res.modelUsed}) • ${elapsed}ms"
+                }
+                is DirectRestAttempt.Failure -> {
+                    if (providerMode == AiProviderMode.CUSTOM_KEYS_ONLY) {
+                        return false to res.message
+                    }
+                }
+            }
+        } else if (providerMode == AiProviderMode.CUSTOM_KEYS_ONLY) {
+            return false to "No Gemini API key saved yet"
+        }
+
         return try {
             val start = System.currentTimeMillis()
             val (respText, usedModel) = runWithFallback(defaultPrimaryProbe, defaultFallbackProbe) { model, id ->
@@ -274,7 +379,7 @@ class GeminiAiRepository {
             }
             val elapsed = System.currentTimeMillis() - start
             if (respText.isNotBlank()) {
-                true to "Gemini Live ($usedModel) responded in ${elapsed}ms"
+                true to "Firebase Gemini ($usedModel) • ${elapsed}ms"
             } else {
                 false to "Empty response from Gemini"
             }
@@ -285,20 +390,30 @@ class GeminiAiRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Health check failed", e)
-            false to (e.localizedMessage ?: "Connection failed")
+            val msg = e.localizedMessage ?: "Connection failed"
+            val friendly = if (isAppCheckFailureMessage(msg)) {
+                "App Check blocked on phone — Tap to Add Gemini API Key"
+            } else msg
+            false to friendly
         }
     }
 
+    suspend fun testSingleApiKey(apiKey: String): ApiKeyTestResult = directClient.testSingleApiKey(apiKey)
+
     /**
      * Plans an executable Android/Coding/Vision action from natural language (Bengali, Hindi, English)
-     * plus visible screen context (from Accessibility or Vision).
+     * plus visible screen context (from Accessibility or Vision), supporting user API keys + quota rotation.
      */
     suspend fun planVisionOrTaskAction(
         userCommand: String,
         screenContext: String,
         activePackage: String,
         imageBitmap: Bitmap? = null,
-        language: AssistantLanguage = AssistantLanguage.AUTO
+        language: AssistantLanguage = AssistantLanguage.AUTO,
+        apiKeys: List<String> = emptyList(),
+        activeKeyIndex: Int = 0,
+        providerMode: AiProviderMode = AiProviderMode.AUTO,
+        onKeyRotated: ((Int) -> Unit)? = null
     ): GeminiActionPlan {
         val langNote = when (language) {
             AssistantLanguage.BENGALI -> "Write spokenReply in natural Bengali."
@@ -324,9 +439,6 @@ class GeminiAiRepository {
             - Never invent shell commands.
         """.trimIndent()
 
-        val plannerPrimary = createModel(PRIMARY_MODEL, ThinkingLevel.LOW, sys, 0.25f, 2400)
-        val plannerFallback = createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, sys, 0.25f, 2400)
-
         val promptText = buildString {
             appendLine("User Request: ${userCommand.ifBlank { "Analyze what is on my screen and fix any error if present." }}")
             if (screenContext.isNotBlank()) {
@@ -334,6 +446,34 @@ class GeminiAiRepository {
                 appendLine(screenContext.take(4000))
             }
         }
+
+        val cleanKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }
+        if (cleanKeys.isNotEmpty() && providerMode != AiProviderMode.FIREBASE_ONLY) {
+            when (
+                val res = directClient.generateUnaryWithKeyRotation(
+                    apiKeys = cleanKeys,
+                    startKeyIndex = activeKeyIndex,
+                    systemInstruction = sys,
+                    userPrompt = promptText,
+                    imageBitmap = imageBitmap,
+                    temperature = 0.25f,
+                    maxTokens = 2400,
+                    onKeyRotated = onKeyRotated
+                )
+            ) {
+                is DirectRestAttempt.Success -> return parseActionPlanJson(res.fullText)
+                is DirectRestAttempt.Failure -> {
+                    if (providerMode == AiProviderMode.CUSTOM_KEYS_ONLY) {
+                        return GeminiActionPlan("ANSWER_ONLY", "", "", res.message)
+                    }
+                }
+            }
+        } else if (providerMode == AiProviderMode.CUSTOM_KEYS_ONLY) {
+            return GeminiActionPlan("ANSWER_ONLY", "", "", "Add a Gemini API key in Settings first.")
+        }
+
+        val plannerPrimary = createModel(PRIMARY_MODEL, ThinkingLevel.LOW, sys, 0.25f, 2400)
+        val plannerFallback = createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, sys, 0.25f, 2400)
 
         val req = content(role = "user") {
             if (imageBitmap != null) image(imageBitmap)
@@ -350,11 +490,17 @@ class GeminiAiRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "planVisionOrTaskAction failed", e)
+            val msg = e.localizedMessage ?: "Network unavailable"
+            val out = if (isAppCheckFailureMessage(msg)) {
+                "App Check failed on phone. Add your free Gemini API key in JARVIS Settings so Floating Vision works anywhere."
+            } else {
+                "Gemini planner error: $msg"
+            }
             GeminiActionPlan(
                 actionType = "ANSWER_ONLY",
                 target = "",
                 codeOrText = "",
-                spokenReply = "Gemini planner error: ${e.localizedMessage ?: "Network unavailable"}"
+                spokenReply = out
             )
         }
     }
@@ -395,4 +541,3 @@ data class GeminiActionPlan(
     val codeOrText: String,
     val spokenReply: String
 )
-

@@ -83,4 +83,16 @@ class JarvisV2ModulesTest {
         assertTrue(langs.contains("hi-IN"))
         assertTrue(AssistantPersonality.entries.size >= 4)
     }
+
+    @Test
+    fun multiKeyRotation_wrapsAroundAndMasksSafely() {
+        val client = com.example.ai.DirectGeminiRestClient()
+        assertEquals(listOf(1, 2, 0), client.buildKeyRotationOrder(totalKeys = 3, startIndex = 1))
+        assertEquals(listOf(1, 0), client.buildKeyRotationOrder(totalKeys = 2, startIndex = 99))
+        assertTrue(client.buildKeyRotationOrder(totalKeys = 0, startIndex = 0).isEmpty())
+
+        assertEquals("AIzaSy...WXYZ", com.example.ai.DirectGeminiRestClient.maskApiKey("AIzaSy1234567890ABCDEFWXYZ"))
+        assertEquals("****", com.example.ai.DirectGeminiRestClient.maskApiKey("short"))
+        assertEquals(com.example.ai.AiProviderMode.CUSTOM_KEYS_ONLY, com.example.ai.AiProviderMode.fromId("custom"))
+    }
 }

@@ -7,8 +7,11 @@ import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiCommandInterpreter
+import com.example.ai.AiProviderMode
 import com.example.ai.AiStreamEvent
+import com.example.ai.ApiKeyTestResult
 import com.example.ai.ChatTurn
+import com.example.ai.DirectGeminiRestClient
 import com.example.ai.GeminiAiRepository
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
@@ -87,10 +90,11 @@ data class JarvisAiRuntimeState(
     val coreState: JarvisCoreState = JarvisCoreState.IDLE,
     val activeSubject: String = "General",
     val activeSessionId: Long = System.currentTimeMillis(),
-    val activeModelName: String = "gemini-4-hydrogen",
+    val activeModelName: String = "gemini-2.5-flash",
     val isStreamingChat: Boolean = false,
     val streamingChatText: String = "",
     val lastChatError: String? = null,
+    val isAppCheckOrAuthError: Boolean = false,
     val visionAnswer: String = "",
     val isAnalyzingVision: Boolean = false,
     val browserSummary: String = "",
@@ -98,7 +102,9 @@ data class JarvisAiRuntimeState(
     val codingAiResponse: String = "",
     val isCodingAiBusy: Boolean = false,
     val isTestingGemini: Boolean = false,
-    val geminiHealthMessage: String = "Gemini 4 Hydrogen • App Check Active",
+    val isTestingKeys: Boolean = false,
+    val keyTestResults: Map<Int, ApiKeyTestResult> = emptyMap(),
+    val geminiHealthMessage: String = "Gemini Ready • Auto Failover",
     val geminiHealthOk: Boolean? = null,
     val lastLatencyMs: Long = 0L,
     val isVoiceCallActive: Boolean = false,
@@ -248,7 +254,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun activeModelDisplayLabel(): String = "Gemini 4 Hydrogen (${userPrefs.value.speedMode.label})"
+    fun activeModelDisplayLabel(): String =
+        if (userPrefs.value.geminiApiKeys.isNotEmpty()) {
+            "Gemini Key #${userPrefs.value.activeApiKeyIndex + 1} (${userPrefs.value.speedMode.label})"
+        } else {
+            "Gemini AI (${userPrefs.value.speedMode.label})"
+        }
 
     fun updateCommandInput(text: String) {
         _uiState.value = _uiState.value.copy(commandInput = text)
@@ -428,16 +439,114 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun verifyGeminiConnection() {
         if (_aiState.value.isTestingGemini) return
         viewModelScope.launch {
+            val prefs = userPrefs.value
             _aiState.value = _aiState.value.copy(
                 isTestingGemini = true,
-                geminiHealthMessage = "Verifying Gemini via Firebase AI Logic..."
+                geminiHealthMessage = "Testing Gemini engine & backup keys..."
             )
-            val (ok, msg) = geminiRepo.pingGeminiHealth()
+            val (ok, msg) = geminiRepo.pingGeminiHealth(
+                apiKeys = prefs.geminiApiKeys,
+                activeKeyIndex = prefs.activeApiKeyIndex,
+                providerMode = prefs.aiProviderMode,
+                onKeyRotated = { newIdx ->
+                    viewModelScope.launch { prefsRepo.setActiveApiKeyIndex(newIdx) }
+                }
+            )
             _aiState.value = _aiState.value.copy(
                 isTestingGemini = false,
                 geminiHealthOk = ok,
                 geminiHealthMessage = msg
             )
+        }
+    }
+
+    fun addGeminiApiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            prefsRepo.addGeminiApiKey(clean)
+            if (userPrefs.value.aiProviderMode == AiProviderMode.FIREBASE_ONLY) {
+                prefsRepo.setAiProviderMode(AiProviderMode.AUTO)
+            }
+            val res = withContext(Dispatchers.IO) { geminiRepo.testSingleApiKey(clean) }
+            val updatedKeys = userPrefs.value.geminiApiKeys
+            val idx = updatedKeys.indexOf(clean).takeIf { it >= 0 } ?: updatedKeys.lastIndex.coerceAtLeast(0)
+            _aiState.value = _aiState.value.copy(
+                keyTestResults = _aiState.value.keyTestResults + (idx to res),
+                geminiHealthOk = res.isWorking,
+                geminiHealthMessage = if (res.isWorking) {
+                    "Key #${idx + 1} Active (${res.modelUsed})"
+                } else {
+                    "Key #${idx + 1}: ${res.detail}"
+                },
+                lastChatError = if (res.isWorking) null else _aiState.value.lastChatError,
+                isAppCheckOrAuthError = if (res.isWorking) false else _aiState.value.isAppCheckOrAuthError
+            )
+        }
+    }
+
+    fun removeGeminiApiKey(index: Int) {
+        viewModelScope.launch {
+            prefsRepo.removeGeminiApiKey(index)
+            _aiState.value = _aiState.value.copy(keyTestResults = emptyMap())
+        }
+    }
+
+    fun selectActiveApiKey(index: Int) {
+        viewModelScope.launch {
+            prefsRepo.setActiveApiKeyIndex(index)
+            _aiState.value = _aiState.value.copy(
+                geminiHealthMessage = "Switched to API Key #${index + 1}"
+            )
+        }
+    }
+
+    fun testAllGeminiKeys() {
+        val keys = userPrefs.value.geminiApiKeys
+        if (keys.isEmpty() || _aiState.value.isTestingKeys) return
+        viewModelScope.launch {
+            _aiState.value = _aiState.value.copy(isTestingKeys = true)
+            val results = mutableMapOf<Int, ApiKeyTestResult>()
+            var firstWorkingIdx: Int? = null
+            withContext(Dispatchers.IO) {
+                keys.forEachIndexed { idx, key ->
+                    val res = geminiRepo.testSingleApiKey(key)
+                    results[idx] = res
+                    if (res.isWorking && firstWorkingIdx == null) {
+                        firstWorkingIdx = idx
+                    }
+                }
+            }
+            val activeIdx = firstWorkingIdx ?: userPrefs.value.activeApiKeyIndex
+            if (firstWorkingIdx != null && firstWorkingIdx != userPrefs.value.activeApiKeyIndex) {
+                prefsRepo.setActiveApiKeyIndex(activeIdx)
+            }
+            val workingCount = results.values.count { it.isWorking }
+            _aiState.value = _aiState.value.copy(
+                isTestingKeys = false,
+                keyTestResults = results,
+                geminiHealthOk = workingCount > 0,
+                geminiHealthMessage = if (workingCount > 0) {
+                    "$workingCount/${keys.size} Gemini Keys Working (Active: #${activeIdx + 1})"
+                } else {
+                    "0/${keys.size} keys working — check quota or add a new key"
+                }
+            )
+        }
+    }
+
+    fun setAiProviderMode(mode: AiProviderMode) = viewModelScope.launch {
+        prefsRepo.setAiProviderMode(mode)
+    }
+
+    fun setLiteModeEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setLiteModeEnabled(enabled)
+    }
+
+    fun openAppInfoForRestrictedSettings() {
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.Main) { controller.openOwnAppInfo() }
+            recordAndPublishOutcome("Unlock Restricted Settings", CommandSource.MANUAL, out, false)
         }
     }
 
@@ -533,7 +642,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 coreState = JarvisCoreState.THINKING,
                 isStreamingChat = true,
                 streamingChatText = "",
-                lastChatError = null
+                lastChatError = null,
+                isAppCheckOrAuthError = false
             )
 
             val sessionMsgs = chatMessages.value.filter { it.sessionId == currentSessionId || it.sessionId == 0L }
@@ -548,8 +658,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
             val buffer = StringBuilder()
             var errorMsg: String? = null
+            var isAuthErr = false
             var latency = 0L
-            var usedModel = "gemini-4-hydrogen"
+            var usedModel = "gemini-2.5-flash"
 
             geminiRepo.streamChat(
                 systemInstruction = sysPrompt,
@@ -557,7 +668,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 userPrompt = text.ifBlank { "Describe and explain this image clearly." },
                 imageBitmap = imageBitmap,
                 temperature = prefs.aiTemperature,
-                maxTokens = prefs.speedMode.maxTokens
+                maxTokens = prefs.speedMode.maxTokens,
+                apiKeys = prefs.geminiApiKeys,
+                activeKeyIndex = prefs.activeApiKeyIndex,
+                providerMode = prefs.aiProviderMode,
+                onKeyRotated = { newIdx ->
+                    viewModelScope.launch { prefsRepo.setActiveApiKeyIndex(newIdx) }
+                }
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.Delta -> {
@@ -570,6 +687,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is AiStreamEvent.Error -> {
                         errorMsg = ev.message
+                        isAuthErr = ev.isAuthOrAppCheckError
                     }
                 }
             }
@@ -582,6 +700,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 streamingChatText = "",
                 activeModelName = usedModel,
                 lastChatError = errorMsg,
+                isAppCheckOrAuthError = isAuthErr,
                 lastLatencyMs = if (latency > 0L) latency else _aiState.value.lastLatencyMs,
                 avatarState = if (errorMsg != null) AvatarState.ERROR else AvatarState.IDLE,
                 coreState = if (errorMsg != null) JarvisCoreState.ERROR else JarvisCoreState.IDLE
@@ -651,7 +770,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 userPrompt = prompt,
                 imageBitmap = bmp,
                 temperature = 0.4f,
-                maxTokens = prefs.speedMode.maxTokens
+                maxTokens = prefs.speedMode.maxTokens,
+                apiKeys = prefs.geminiApiKeys,
+                activeKeyIndex = prefs.activeApiKeyIndex,
+                providerMode = prefs.aiProviderMode,
+                onKeyRotated = { newIdx ->
+                    viewModelScope.launch { prefsRepo.setActiveApiKeyIndex(newIdx) }
+                }
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.Delta -> {
@@ -706,7 +831,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 history = emptyList(),
                 userPrompt = "$instruction\n\nURL: $url\nPage Text:\n${extractedText.take(5000)}",
                 temperature = 0.45f,
-                maxTokens = 1400
+                maxTokens = 1400,
+                apiKeys = prefs.geminiApiKeys,
+                activeKeyIndex = prefs.activeApiKeyIndex,
+                providerMode = prefs.aiProviderMode,
+                onKeyRotated = { newIdx ->
+                    viewModelScope.launch { prefsRepo.setActiveApiKeyIndex(newIdx) }
+                }
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.Delta -> {
@@ -760,7 +891,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 history = emptyList(),
                 userPrompt = "Task: $taskLabel (${language.label})\nInstruction: $prompt\n\nCode:\n```${language.extension}\n${code.take(6000)}\n```",
                 temperature = 0.35f,
-                maxTokens = 3200
+                maxTokens = 3200,
+                apiKeys = prefs.geminiApiKeys,
+                activeKeyIndex = prefs.activeApiKeyIndex,
+                providerMode = prefs.aiProviderMode,
+                onKeyRotated = { newIdx ->
+                    viewModelScope.launch { prefsRepo.setActiveApiKeyIndex(newIdx) }
+                }
             ).collect { ev ->
                 when (ev) {
                     is AiStreamEvent.Delta -> {
@@ -851,7 +988,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun buildMemoryExportJson(): String {
         val root = JSONObject()
-        root.put("app", "JARVIS AI v2.1 Gemini")
+        root.put("app", "JARVIS AI v2.3 Lite")
         root.put("exportedAt", System.currentTimeMillis())
         val msgs = JSONArray()
         chatMessages.value.forEach { m ->

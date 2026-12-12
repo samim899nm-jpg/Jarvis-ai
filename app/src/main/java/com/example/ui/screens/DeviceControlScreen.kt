@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.provider.Settings
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -26,8 +31,10 @@ import com.example.data.local.ActionLogEntity
 import com.example.model.CapturedNotification
 import com.example.model.StructuredAction
 import com.example.ui.components.NeonGlassCard
+import com.example.ui.theme.HudAmber
 import com.example.viewmodel.JarvisDashboardState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DeviceControlScreen(
     state: JarvisDashboardState,
@@ -42,6 +49,7 @@ fun DeviceControlScreen(
     onToggleFlashlight: (Boolean) -> Unit,
     onToggleDnd: (Boolean) -> Unit,
     onOpenSystemSettings: (String) -> Unit,
+    onOpenAppInfoForRestrictedSettings: () -> Unit = {},
     onAppQueryChanged: (String) -> Unit,
     onLaunchApp: (com.example.model.InstalledAppInfo) -> Unit,
     onOpenAppSettings: (com.example.model.InstalledAppInfo) -> Unit,
@@ -60,6 +68,7 @@ fun DeviceControlScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -78,6 +87,32 @@ fun DeviceControlScreen(
                 onClick = { tabIndex = 2 },
                 label = { Text("Action Log") }
             )
+        }
+
+        if (!state.telemetry.accessibilityEnabled && tabIndex == 0) {
+            NeonGlassCard(
+                borderColor = HudAmber,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Android 13+ Accessibility Restricted?",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = HudAmber
+                )
+                Text(
+                    text = "Open App Info -> ⋮ Menu -> 'Allow restricted settings', then enable Jarvis in Accessibility.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenAppInfoForRestrictedSettings) {
+                        Text("1. App Info (⋮)")
+                    }
+                    OutlinedButton(onClick = { onOpenSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }) {
+                        Text("2. Accessibility")
+                    }
+                }
+            }
         }
 
         when (tabIndex) {

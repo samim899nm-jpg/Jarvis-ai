@@ -170,6 +170,7 @@ class AndroidDeviceController(
     fun launchPackage(packageName: String, displayName: String? = null) =
         appController.launchPackage(packageName, displayName)
     fun openAppSettings(packageName: String) = appController.openAppSettings(packageName)
+    fun openOwnAppInfo() = appController.openOwnAppInfo()
     fun performAccessibilityAction(kind: String) = appController.performAccessibilityAction(kind)
     fun setAutoBrightness(enabled: Boolean) = systemController.setAutoBrightness(enabled)
     fun setBrightnessPercent(percent: Int) = systemController.setBrightnessPercent(percent)

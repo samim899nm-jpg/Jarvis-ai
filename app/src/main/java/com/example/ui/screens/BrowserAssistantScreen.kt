@@ -16,11 +16,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import org.json.JSONTokener
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -54,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.ui.components.NeonGlassCard
@@ -96,11 +101,11 @@ fun BrowserAssistantScreen(
         wv.evaluateJavascript(
             "(function(){ return (document.body && document.body.innerText) ? document.body.innerText.slice(0, 6000) : ''; })();"
         ) { raw ->
-            val cleanText = raw
-                ?.trim('"')
-                ?.replace("\\n", "\n")
-                ?.replace("\\\"", "\"")
-                .orEmpty()
+            val cleanText = runCatching {
+                if (raw.isNullOrBlank() || raw == "null") "" else JSONTokener(raw).nextValue()?.toString().orEmpty()
+            }.getOrElse {
+                raw?.trim('"').orEmpty()
+            }
             onSummarizePage(wv.url ?: urlInput, cleanText, instruction)
         }
     }
@@ -128,6 +133,7 @@ fun BrowserAssistantScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -161,6 +167,8 @@ fun BrowserAssistantScreen(
                     onValueChange = { urlInput = it },
                     label = { Text("Search query or URL") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { navigateTo(urlInput) }),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("browser_url_input")
@@ -174,7 +182,10 @@ fun BrowserAssistantScreen(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 IconButton(onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
@@ -184,24 +195,26 @@ fun BrowserAssistantScreen(
                 IconButton(onClick = { webViewRef?.reload() }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Reload")
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AssistChip(
-                        onClick = { extractDomText("Summarize this webpage clearly in bullet points.") },
-                        label = { Text("Summarize") },
-                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                    AssistChip(
-                        onClick = { extractDomText("Explain the key technical concepts on this page.") },
-                        label = { Text("Explain") },
-                        leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                    AssistChip(
-                        onClick = { inspectFormsOnPage() },
-                        label = { Text("Inspect Forms") },
-                        leadingIcon = { Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AssistChip(
+                    onClick = { extractDomText("Summarize this webpage clearly in bullet points.") },
+                    label = { Text("Summarize") },
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                )
+                AssistChip(
+                    onClick = { extractDomText("Explain the key technical concepts on this page.") },
+                    label = { Text("Explain") },
+                    leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                )
+                AssistChip(
+                    onClick = { inspectFormsOnPage() },
+                    label = { Text("Inspect Forms") },
+                    leadingIcon = { Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                )
             }
             if (loadProgress in 1..99) {
                 LinearProgressIndicator(

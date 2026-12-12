@@ -89,9 +89,9 @@ fun AvatarStudioScreen(
                 Icon(Icons.Default.Face, contentDescription = null, tint = theme.primaryNeon)
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
-                    Text("2D Cartoon Female AI Avatar Studio", style = MaterialTheme.typography.titleLarge)
+                    Text("Female AI Robot Avatar Studio", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "Animated Vector Character • Eye Blink & Gaze • Lip-Sync • Drag Parallax • Tap to Greet",
+                        "3D-Shaded Cyber Cartoon Face • HUD Iris & Blink • Lip-Sync • Drag Parallax",
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.primaryNeon
                     )

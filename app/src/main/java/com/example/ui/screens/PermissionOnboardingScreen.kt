@@ -14,6 +14,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -81,12 +83,14 @@ private data class ManagedPermissionEntry(
     val settingsIntentAction: String? = null
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PermissionOnboardingScreen(
     telemetry: DeviceTelemetry,
     isFirstLaunchOnboarding: Boolean,
     onRefreshTelemetry: () -> Unit,
     onOpenSettingsAction: (String) -> Unit,
+    onOpenAppInfoForRestrictedSettings: () -> Unit = {},
     onContinueToApp: () -> Unit
 ) {
     val context = LocalContext.current
@@ -393,6 +397,66 @@ fun PermissionOnboardingScreen(
             }
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (!telemetry.accessibilityEnabled || !telemetry.notificationListenerEnabled)
+        ) {
+            NeonGlassCard(borderColor = HudAmber) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = HudAmber)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Android 13+ \"Restricted Setting\" Fix",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = HudAmber
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "If Android greys out Accessibility or shows 'Restricted setting', unlock it in 10 seconds:\n" +
+                        "1. Tap 'Open App Info' below.\n" +
+                        "2. Tap the 3-dot menu (⋮) at top-right -> 'Allow restricted settings'.\n" +
+                        "3. Return here and tap 'Open Accessibility' to switch JARVIS ON.\n" +
+                        "(Note: Chat, Voice, Camera/Photo Vision, Coding, & Browser work even without Accessibility.)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (onOpenAppInfoForRestrictedSettings != {}) {
+                                onOpenAppInfoForRestrictedSettings()
+                            } else {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null)
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("perm_open_app_info_btn")
+                    ) {
+                        Text("1. Open App Info (⋮)")
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenSettingsAction(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+                        modifier = Modifier.testTag("perm_open_accessibility_btn")
+                    ) {
+                        Text("2. Accessibility")
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenSettingsAction(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }
+                    ) {
+                        Text("3. Notifications")
+                    }
+                }
+            }
+        }
+
         entries.forEach { item ->
             AnimatedVisibility(visible = true, enter = fadeIn()) {
                 NeonGlassCard(
@@ -450,12 +514,31 @@ fun PermissionOnboardingScreen(
                                     Text("App Settings")
                                 }
                             } else if (item.settingsIntentAction != null) {
-                                Button(
-                                    onClick = { onOpenSettingsAction(item.settingsIntentAction) }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Open Android Settings")
+                                    Button(
+                                        onClick = { onOpenSettingsAction(item.settingsIntentAction) }
+                                    ) {
+                                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Open Android Settings")
+                                    }
+                                    if (item.id == "accessibility" || item.id == "notif_listener") {
+                                        OutlinedButton(
+                                            onClick = {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                        Uri.fromParts("package", context.packageName, null)
+                                                    )
+                                                )
+                                            }
+                                        ) {
+                                            Text("Unlock (App Info ⋮)")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -463,5 +546,7 @@ fun PermissionOnboardingScreen(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(24.dp))
     }
 }

@@ -8,12 +8,17 @@ import com.example.ai.ActionAllowlistValidator
 import com.example.ai.GeminiAiRepository
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
+import com.example.data.local.UserPreferencesRepository
 import com.example.model.ActionCategory
 import com.example.model.AllowlistedActionId
 import com.example.model.AssistantLanguage
 import com.example.model.StructuredAction
 import com.example.services.JarvisAccessibilityService
 import com.example.services.JarvisTaskNotifier
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 data class BackgroundExecutionReport(
     val title: String,
@@ -34,6 +39,7 @@ class JarvisBackgroundCoordinator(
     private val telemetryProvider = DeviceTelemetryProvider(context)
     private val controller = AndroidDeviceController(context, telemetryProvider)
     private val localInterpreter = SampleAiCommandInterpreter()
+    private val prefsRepo = UserPreferencesRepository(context)
 
     suspend fun executePromptWithVisionContext(
         rawCommand: String,
@@ -84,12 +90,21 @@ class JarvisBackgroundCoordinator(
             null
         }
 
+        val prefs = runCatching { prefsRepo.preferences.first() }.getOrNull()
         val plan = geminiRepo.planVisionOrTaskAction(
             userCommand = trimmed.ifBlank { "Inspect screen, diagnose any error or code issue, and fix it cleanly." },
             screenContext = screen?.visibleText.orEmpty(),
             activePackage = screen?.activePackage.orEmpty(),
             imageBitmap = imageBitmap,
-            language = language
+            language = language,
+            apiKeys = prefs?.geminiApiKeys.orEmpty(),
+            activeKeyIndex = prefs?.activeApiKeyIndex ?: 0,
+            providerMode = prefs?.aiProviderMode ?: com.example.ai.AiProviderMode.AUTO,
+            onKeyRotated = { newIdx ->
+                CoroutineScope(Dispatchers.IO).launch {
+                    prefsRepo.setActiveApiKeyIndex(newIdx)
+                }
+            }
         )
 
         val report = dispatchGeminiPlan(plan.actionType, plan.target, plan.codeOrText, plan.spokenReply)

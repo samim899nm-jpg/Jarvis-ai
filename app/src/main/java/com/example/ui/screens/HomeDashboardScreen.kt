@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -52,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.avatar.CartoonAvatar2D
@@ -62,6 +66,7 @@ import com.example.model.AvatarState
 import com.example.model.DeviceTelemetry
 import com.example.ui.components.NeonGlassCard
 import com.example.ui.components.VoiceReactorButton
+import com.example.ui.theme.HudAmber
 import com.example.ui.theme.HudEmerald
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.LocalJarvisTheme
@@ -85,6 +90,8 @@ fun HomeDashboardScreen(
     geminiHealthMessage: String,
     isTestingGemini: Boolean,
     overlayRunning: Boolean,
+    savedKeyCount: Int = 0,
+    liteModeEnabled: Boolean = true,
     onCommandChanged: (String) -> Unit,
     onSubmitCommand: (String) -> Unit,
     onToggleVoice: () -> Unit,
@@ -93,6 +100,7 @@ fun HomeDashboardScreen(
     onOpenSubjectChat: (subject: String, lang: AssistantLanguage?) -> Unit,
     onStartVoiceCall: () -> Unit,
     onVerifyGemini: () -> Unit,
+    onOpenAppInfo: () -> Unit = {},
     onNavigateRoute: (String) -> Unit,
     onAvatarTapped: () -> Unit
 ) {
@@ -203,7 +211,7 @@ fun HomeDashboardScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Gemini Powered • 2D Cartoon Assistant",
+                        text = if (liteModeEnabled) "Female AI Robot • Gemini Lite" else "Female AI Robot • Gemini Pro",
                         style = MaterialTheme.typography.bodySmall,
                         color = theme.primaryNeon
                     )
@@ -282,16 +290,63 @@ fun HomeDashboardScreen(
                         text = geminiHealthMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = "LIVE",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.primaryNeon,
-                    fontWeight = FontWeight.Bold
-                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = theme.primaryNeon.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, theme.primaryNeon.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .clickable { onNavigateRoute("settings") }
+                        .testTag("home_manage_keys_pill")
+                ) {
+                    Text(
+                        text = if (savedKeyCount > 0) "Keys ($savedKeyCount)" else "Add Key",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.primaryNeon,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        if (!telemetry.accessibilityEnabled) {
+            NeonGlassCard(
+                borderColor = HudAmber,
+                cornerRadius = 18.dp,
+                modifier = Modifier
+                    .clickable { onOpenAppInfo() }
+                    .testTag("home_restricted_fix_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Accessibility Restricted on Android 13?",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = HudAmber
+                        )
+                        Text(
+                            text = "Tap to open App Info -> ⋮ Menu -> 'Allow restricted settings', then enable Accessibility.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = "FIX",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HudAmber,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -388,6 +443,8 @@ fun HomeDashboardScreen(
                     onValueChange = onCommandChanged,
                     label = { Text("Ask Gemini or control phone...") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onSubmitCommand(commandInput) }),
                     shape = RoundedCornerShape(18.dp),
                     trailingIcon = {
                         IconButton(
@@ -433,7 +490,7 @@ fun HomeDashboardScreen(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .height(122.dp)
+                            .heightIn(min = 116.dp)
                             .clickable(onClick = tile.action)
                             .testTag("explore_tile_${tile.title.lowercase().replace(" ", "_")}"),
                         shape = RoundedCornerShape(22.dp),

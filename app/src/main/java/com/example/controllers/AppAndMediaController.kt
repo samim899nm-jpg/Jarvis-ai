@@ -160,6 +160,21 @@ class AppAndMediaController(
         )
     }
 
+    fun openOwnAppInfo(): ExecutionOutcome {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafeActivity(
+            actionId = AllowlistedActionId.SHOW_APP_INFO.name,
+            intent = intent,
+            title = "JARVIS App Info",
+            detail = "Tap the 3-dot menu (top-right) and choose 'Allow restricted settings', then enable Accessibility.",
+            status = VerificationStatus.OPENED_SYSTEM_PANEL,
+            spoken = "Opening Jarvis App Info. Tap the top right menu to allow restricted settings."
+        )
+    }
+
     fun goHome(): ExecutionOutcome {
         if (JarvisAccessibilityService.isEnabled(context) && JarvisAccessibilityService.performHome()) {
             return ExecutionOutcome(
@@ -418,7 +433,7 @@ class AppAndMediaController(
     }
 
     private fun drawableToBitmap(drawable: Drawable): Bitmap {
-        val size = 96
+        val size = 64
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, canvas.width, canvas.height)

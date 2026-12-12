@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -71,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -85,6 +87,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.components.ParticleEngineCanvas
 import com.example.ui.components.ParticlePreset
+import com.example.ui.components.ParticleQualityTier
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AvatarStudioScreen
 import com.example.ui.screens.BrowserAssistantScreen
@@ -215,11 +218,18 @@ fun JarvisApp(
         "vision" -> "Vision & OCR"
         "browser" -> "Web Assistant"
         "voice" -> "Female Voice & Mic"
-        "avatar" -> "2D Cartoon Avatar"
+        "avatar" -> "Robot AI Avatar"
         "themes" -> "Themes & Particles"
         "permissions" -> "Permission Center"
         "history" -> "Saved Chat History"
         else -> "Jarvis AI"
+    }
+
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val effectiveParticleQuality = if (userPrefs.liteModeEnabled) {
+        ParticleQualityTier.LOW
+    } else {
+        userPrefs.particleQuality
     }
 
     Box(
@@ -231,7 +241,7 @@ fun JarvisApp(
             preset = ParticlePreset.fromId(userPrefs.particlePresetId),
             theme = theme,
             enabled = userPrefs.particleEnabled && isDark,
-            quality = userPrefs.particleQuality,
+            quality = effectiveParticleQuality,
             densityScale = userPrefs.particleDensity,
             speedScale = userPrefs.particleSpeed,
             audioLevel = maxOf(voiceState.liveLipSyncLevel, voiceState.rmsLevel),
@@ -249,6 +259,7 @@ fun JarvisApp(
                         isFirstLaunchOnboarding = true,
                         onRefreshTelemetry = viewModel::refreshSystemSnapshot,
                         onOpenSettingsAction = viewModel::openSystemSettings,
+                        onOpenAppInfoForRestrictedSettings = viewModel::openAppInfoForRestrictedSettings,
                         onContinueToApp = { viewModel.setOnboardingCompleted(true) }
                     )
                 }
@@ -364,6 +375,8 @@ fun JarvisApp(
                                             geminiHealthMessage = aiState.geminiHealthMessage,
                                             isTestingGemini = aiState.isTestingGemini,
                                             overlayRunning = overlayState.isRunning,
+                                            savedKeyCount = userPrefs.geminiApiKeys.size,
+                                            liteModeEnabled = userPrefs.liteModeEnabled,
                                             onCommandChanged = viewModel::updateCommandInput,
                                             onSubmitCommand = { viewModel.handleUnifiedUserInput(it) },
                                             onToggleVoice = handleToggleVoice,
@@ -375,6 +388,7 @@ fun JarvisApp(
                                             },
                                             onStartVoiceCall = handleStartVoiceCall,
                                             onVerifyGemini = viewModel::verifyGeminiConnection,
+                                            onOpenAppInfo = viewModel::openAppInfoForRestrictedSettings,
                                             onNavigateRoute = { navigateToRoute(it) },
                                             onAvatarTapped = viewModel::greetOnAvatarTap
                                         )
@@ -387,14 +401,18 @@ fun JarvisApp(
                                             activeSubject = aiState.activeSubject,
                                             streamingText = aiState.streamingChatText,
                                             isStreaming = aiState.isStreamingChat,
+                                            lastChatError = aiState.lastChatError,
+                                            isAppCheckOrAuthError = aiState.isAppCheckOrAuthError,
                                             speedMode = userPrefs.speedMode,
                                             voiceResponsesEnabled = userPrefs.voiceResponsesEnabled,
                                             language = userPrefs.language,
                                             avatarState = aiState.avatarState,
                                             avatarConfig = userPrefs.avatarConfig,
                                             voiceState = voiceState,
+                                            isImeVisible = isImeVisible,
                                             onBackHome = { navigateToRoute("home") },
                                             onOpenHistory = { navigateToRoute("history") },
+                                            onOpenApiKeysSettings = { navigateToRoute("settings") },
                                             onStartVoiceCall = handleStartVoiceCall,
                                             onCycleSpeedMode = viewModel::cycleSpeedMode,
                                             onToggleVoiceResponses = {
@@ -428,20 +446,29 @@ fun JarvisApp(
                                             telemetry = uiState.telemetry,
                                             geminiHealthMessage = aiState.geminiHealthMessage,
                                             isTestingGemini = aiState.isTestingGemini,
+                                            isTestingKeys = aiState.isTestingKeys,
+                                            keyTestResults = aiState.keyTestResults,
                                             chatMessageCount = chatMessages.size,
                                             actionLogCount = recentLogs.size,
                                             buildMemoryExportJson = viewModel::buildMemoryExportJson,
                                             onToggleDarkMode = viewModel::setDarkTheme,
+                                            onToggleLiteMode = viewModel::setLiteModeEnabled,
                                             onUpdateUserName = viewModel::setUserName,
                                             onSelectSpeedMode = viewModel::setSpeedMode,
                                             onUpdateMasterPrompt = viewModel::setMasterPrompt,
                                             onVerifyGemini = viewModel::verifyGeminiConnection,
+                                            onAddApiKey = viewModel::addGeminiApiKey,
+                                            onRemoveApiKey = viewModel::removeGeminiApiKey,
+                                            onSelectActiveApiKey = viewModel::selectActiveApiKey,
+                                            onTestAllKeys = viewModel::testAllGeminiKeys,
+                                            onSetProviderMode = viewModel::setAiProviderMode,
                                             onToggleVoiceResponses = viewModel::setVoiceResponsesEnabled,
                                             onToggleConfirmSensitive = viewModel::setConfirmSensitiveActions,
                                             onToggleSaveHistory = viewModel::setSaveChatHistory,
                                             onToggleStrictPrivacy = viewModel::setStrictPrivacyMode,
                                             onOpenPermissionCenter = { navigateToRoute("permissions") },
                                             onOpenSystemSettings = viewModel::openSystemSettings,
+                                            onOpenAppInfoForRestrictedSettings = viewModel::openAppInfoForRestrictedSettings,
                                             onNavigateRoute = { navigateToRoute(it) },
                                             onClearChatMemory = viewModel::clearChatMemory,
                                             onClearActionLogs = viewModel::clearActionLogs,
@@ -528,6 +555,7 @@ fun JarvisApp(
                                             onToggleFlashlight = viewModel::toggleFlashlight,
                                             onToggleDnd = viewModel::requestToggleDnd,
                                             onOpenSystemSettings = viewModel::openSystemSettings,
+                                            onOpenAppInfoForRestrictedSettings = viewModel::openAppInfoForRestrictedSettings,
                                             onAppQueryChanged = viewModel::updateAppSearchQuery,
                                             onLaunchApp = viewModel::launchApp,
                                             onOpenAppSettings = viewModel::openAppSettings,
@@ -581,6 +609,7 @@ fun JarvisApp(
                                             isFirstLaunchOnboarding = false,
                                             onRefreshTelemetry = viewModel::refreshSystemSnapshot,
                                             onOpenSettingsAction = viewModel::openSystemSettings,
+                                            onOpenAppInfoForRestrictedSettings = viewModel::openAppInfoForRestrictedSettings,
                                             onContinueToApp = { navigateToRoute("home") }
                                         )
                                     }
@@ -588,8 +617,8 @@ fun JarvisApp(
                             }
                         }
 
-                        // Floating Neon Pill Bottom Bar (from MainActivity_9b607115.java) for compact screens
-                        if (!isWide) {
+                        // Floating Neon Pill Bottom Bar only on primary tabs & when soft keyboard is closed
+                        if (!isWide && isPrimaryTab && !isImeVisible) {
                             FloatingPillBottomNav(
                                 currentRoute = currentRoute,
                                 onSelectTab = { route -> navigateToRoute(route) },

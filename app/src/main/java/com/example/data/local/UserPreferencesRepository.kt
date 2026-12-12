@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ai.AiProviderMode
 import com.example.ai.SpeedMode
 import com.example.model.AssistantLanguage
 import com.example.model.AssistantPersonality
@@ -21,6 +22,7 @@ import com.example.ui.components.ParticleQualityTier
 import com.example.ui.theme.ThemeScheduleMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 
 private val Context.jarvisPrefsDataStore by preferencesDataStore(name = "jarvis_preferences")
 
@@ -30,14 +32,15 @@ data class JarvisUserPreferences(
     val onboardingCompleted: Boolean = false,
     val isDarkTheme: Boolean = true,
     val userName: String = "Commander",
+    val liteModeEnabled: Boolean = true,
     // Theme & Particle Engine
     val themeId: String = "neon_obsidian",
     val themeScheduleMode: ThemeScheduleMode = ThemeScheduleMode.MANUAL,
     val particlePresetId: String = ParticlePreset.NEURAL_WEB.id,
     val particleEnabled: Boolean = true,
-    val particleQuality: ParticleQualityTier = ParticleQualityTier.MEDIUM,
-    val particleDensity: Float = 1.0f,
-    val particleSpeed: Float = 1.0f,
+    val particleQuality: ParticleQualityTier = ParticleQualityTier.LOW,
+    val particleDensity: Float = 0.85f,
+    val particleSpeed: Float = 0.9f,
     val customThemePrimary: Long = 0xFF39FF14,
     val customThemeSecondary: Long = 0xFF00FFA3,
     val customThemeBg: Long = 0xFF000000,
@@ -53,7 +56,10 @@ data class JarvisUserPreferences(
     val externalTtsUrl: String = "",
     // Avatar
     val avatarConfig: AvatarAppearanceConfig = AvatarAppearanceConfig(),
-    // Gemini Parameters & Usage Stats
+    // Gemini Parameters, API Key Pool & Usage Stats
+    val geminiApiKeys: List<String> = emptyList(),
+    val activeApiKeyIndex: Int = 0,
+    val aiProviderMode: AiProviderMode = AiProviderMode.AUTO,
     val speedMode: SpeedMode = SpeedMode.MEDIUM,
     val masterPrompt: String = "",
     val aiTemperature: Float = 0.65f,
@@ -71,6 +77,7 @@ class UserPreferencesRepository(private val context: Context) {
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val IS_DARK_THEME = booleanPreferencesKey("is_dark_theme")
         val USER_NAME = stringPreferencesKey("user_name")
+        val LITE_MODE_ENABLED = booleanPreferencesKey("lite_mode_enabled")
         val THEME_ID = stringPreferencesKey("theme_id")
         val THEME_SCHEDULE = stringPreferencesKey("theme_schedule")
         val PARTICLE_PRESET = stringPreferencesKey("particle_preset")
@@ -96,6 +103,9 @@ class UserPreferencesRepository(private val context: Context) {
         val AVATAR_HAIR = stringPreferencesKey("avatar_hair")
         val AVATAR_HOLO = floatPreferencesKey("avatar_holo")
         val AVATAR_AURA = booleanPreferencesKey("avatar_aura")
+        val GEMINI_API_KEYS_JSON = stringPreferencesKey("gemini_api_keys_json")
+        val ACTIVE_API_KEY_INDEX = intPreferencesKey("active_api_key_index")
+        val AI_PROVIDER_MODE = stringPreferencesKey("ai_provider_mode")
         val SPEED_MODE = stringPreferencesKey("speed_mode")
         val MASTER_PROMPT = stringPreferencesKey("master_prompt")
         val AI_TEMP = floatPreferencesKey("ai_temp")
@@ -107,12 +117,17 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val preferences: Flow<JarvisUserPreferences> = context.jarvisPrefsDataStore.data.map { p ->
+        val decodedKeys = decodeKeyList(p[Keys.GEMINI_API_KEYS_JSON].orEmpty())
+        val rawIdx = p[Keys.ACTIVE_API_KEY_INDEX] ?: 0
+        val clampedIdx = if (decodedKeys.isEmpty()) 0 else rawIdx.coerceIn(0, decodedKeys.lastIndex)
+
         JarvisUserPreferences(
             voiceResponsesEnabled = p[Keys.VOICE_RESPONSES_ENABLED] ?: true,
             confirmSensitiveActions = p[Keys.CONFIRM_SENSITIVE_ACTIONS] ?: true,
             onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false,
             isDarkTheme = p[Keys.IS_DARK_THEME] ?: true,
             userName = p[Keys.USER_NAME] ?: "Commander",
+            liteModeEnabled = p[Keys.LITE_MODE_ENABLED] ?: true,
             themeId = p[Keys.THEME_ID] ?: "neon_obsidian",
             themeScheduleMode = runCatching {
                 ThemeScheduleMode.valueOf(p[Keys.THEME_SCHEDULE] ?: ThemeScheduleMode.MANUAL.name)
@@ -120,10 +135,10 @@ class UserPreferencesRepository(private val context: Context) {
             particlePresetId = p[Keys.PARTICLE_PRESET] ?: ParticlePreset.NEURAL_WEB.id,
             particleEnabled = p[Keys.PARTICLE_ENABLED] ?: true,
             particleQuality = runCatching {
-                ParticleQualityTier.valueOf(p[Keys.PARTICLE_QUALITY] ?: ParticleQualityTier.MEDIUM.name)
-            }.getOrDefault(ParticleQualityTier.MEDIUM),
-            particleDensity = p[Keys.PARTICLE_DENSITY] ?: 1.0f,
-            particleSpeed = p[Keys.PARTICLE_SPEED] ?: 1.0f,
+                ParticleQualityTier.valueOf(p[Keys.PARTICLE_QUALITY] ?: ParticleQualityTier.LOW.name)
+            }.getOrDefault(ParticleQualityTier.LOW),
+            particleDensity = p[Keys.PARTICLE_DENSITY] ?: 0.85f,
+            particleSpeed = p[Keys.PARTICLE_SPEED] ?: 0.9f,
             customThemePrimary = p[Keys.CUSTOM_PRIMARY] ?: 0xFF39FF14,
             customThemeSecondary = p[Keys.CUSTOM_SECONDARY] ?: 0xFF00FFA3,
             customThemeBg = p[Keys.CUSTOM_BG] ?: 0xFF000000,
@@ -144,6 +159,9 @@ class UserPreferencesRepository(private val context: Context) {
                 hologramIntensity = p[Keys.AVATAR_HOLO] ?: 0.72f,
                 showBackdropAura = p[Keys.AVATAR_AURA] ?: true
             ),
+            geminiApiKeys = decodedKeys,
+            activeApiKeyIndex = clampedIdx,
+            aiProviderMode = AiProviderMode.fromId(p[Keys.AI_PROVIDER_MODE] ?: AiProviderMode.AUTO.id),
             speedMode = SpeedMode.fromId(p[Keys.SPEED_MODE] ?: "medium"),
             masterPrompt = p[Keys.MASTER_PROMPT] ?: "",
             aiTemperature = p[Keys.AI_TEMP] ?: 0.65f,
@@ -153,6 +171,58 @@ class UserPreferencesRepository(private val context: Context) {
             privacyStrictMode = p[Keys.PRIVACY_STRICT] ?: false,
             backgroundVoiceEnabled = p[Keys.BG_VOICE_ENABLED] ?: false
         )
+    }
+
+    suspend fun addGeminiApiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        if (clean.isBlank()) return
+        context.jarvisPrefsDataStore.edit { prefs ->
+            val list = decodeKeyList(prefs[Keys.GEMINI_API_KEYS_JSON].orEmpty()).toMutableList()
+            val existingIdx = list.indexOf(clean)
+            if (existingIdx >= 0) {
+                prefs[Keys.ACTIVE_API_KEY_INDEX] = existingIdx
+            } else {
+                list.add(clean)
+                prefs[Keys.GEMINI_API_KEYS_JSON] = encodeKeyList(list)
+                prefs[Keys.ACTIVE_API_KEY_INDEX] = list.lastIndex
+            }
+        }
+    }
+
+    suspend fun removeGeminiApiKey(index: Int) {
+        context.jarvisPrefsDataStore.edit { prefs ->
+            val list = decodeKeyList(prefs[Keys.GEMINI_API_KEYS_JSON].orEmpty()).toMutableList()
+            if (index in list.indices) {
+                list.removeAt(index)
+                prefs[Keys.GEMINI_API_KEYS_JSON] = encodeKeyList(list)
+                val cur = prefs[Keys.ACTIVE_API_KEY_INDEX] ?: 0
+                prefs[Keys.ACTIVE_API_KEY_INDEX] = if (list.isEmpty()) 0 else cur.coerceIn(0, list.lastIndex)
+            }
+        }
+    }
+
+    suspend fun setActiveApiKeyIndex(index: Int) {
+        context.jarvisPrefsDataStore.edit { prefs ->
+            val list = decodeKeyList(prefs[Keys.GEMINI_API_KEYS_JSON].orEmpty())
+            prefs[Keys.ACTIVE_API_KEY_INDEX] = if (list.isEmpty()) 0 else index.coerceIn(0, list.lastIndex)
+        }
+    }
+
+    suspend fun setAiProviderMode(mode: AiProviderMode) {
+        context.jarvisPrefsDataStore.edit { it[Keys.AI_PROVIDER_MODE] = mode.id }
+    }
+
+    suspend fun setLiteModeEnabled(enabled: Boolean) {
+        context.jarvisPrefsDataStore.edit { prefs ->
+            prefs[Keys.LITE_MODE_ENABLED] = enabled
+            if (enabled) {
+                prefs[Keys.PARTICLE_QUALITY] = ParticleQualityTier.LOW.name
+                prefs[Keys.PARTICLE_DENSITY] = 0.7f
+            } else {
+                prefs[Keys.PARTICLE_QUALITY] = ParticleQualityTier.MEDIUM.name
+                prefs[Keys.PARTICLE_DENSITY] = 1.0f
+            }
+        }
     }
 
     suspend fun setVoiceResponsesEnabled(enabled: Boolean) {
@@ -277,5 +347,24 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun resetAllPreferences() {
         context.jarvisPrefsDataStore.edit { it.clear() }
+    }
+
+    private fun decodeKeyList(json: String): List<String> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeKeyList(keys: List<String>): String {
+        val arr = JSONArray()
+        keys.forEach { arr.put(it) }
+        return arr.toString()
     }
 }
