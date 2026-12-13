@@ -119,7 +119,7 @@ class GeminiAiRepository {
             }
             if (providersWithKeys.isNotEmpty()) {
                 AiModelCatalog.builtInModels
-                    .filter { it.enabled && it.providerType in providersWithKeys }
+                    .filter { it.providerType in providersWithKeys }
                     .forEach { matching ->
                         if (none { it.id == matching.id }) add(matching)
                     }
@@ -142,7 +142,9 @@ class GeminiAiRepository {
                 val nonFirebase = baseList.filter { it.providerType != AiProviderType.FIREBASE_AI }
                 if (providersWithKeys.isNotEmpty()) {
                     val ready = nonFirebase.filter { !it.providerType.requiresApiKey || it.providerType in providersWithKeys }
-                    ready.ifEmpty { nonFirebase }
+                    ready.ifEmpty {
+                        AiModelCatalog.builtInModels.filter { it.providerType in providersWithKeys }
+                    }
                 } else {
                     nonFirebase
                 }

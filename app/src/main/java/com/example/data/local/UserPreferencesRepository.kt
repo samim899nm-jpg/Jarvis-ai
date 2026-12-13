@@ -33,9 +33,9 @@ data class JarvisUserPreferences(
     // V3.0 Appearance & Performance
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accentPreset: AccentPreset = AccentPreset.EMERALD,
-    val animationQuality: AnimationQuality = AnimationQuality.BALANCED,
+    val animationQuality: AnimationQuality = AnimationQuality.LOW,
     val compactChatMode: Boolean = false,
-    val liteModeEnabled: Boolean = false,
+    val liteModeEnabled: Boolean = true,
     // Voice & Personality
     val personality: AssistantPersonality = AssistantPersonality.PROFESSIONAL,
     val language: AssistantLanguage = AssistantLanguage.AUTO,
@@ -44,12 +44,14 @@ data class JarvisUserPreferences(
     val voiceSpeed: Float = 1.0f,
     val voiceVolume: Float = 0.92f,
     val externalTtsUrl: String = "",
+    val aiNaturalVoiceEnabled: Boolean = true,
+    val geminiVoicePersona: String = "Aoede",
     // Multi-Provider AI Config (actual keys stored encrypted in SecureCredentialStore)
     val aiProviderMode: AiProviderMode = AiProviderMode.AUTO,
     val activeModelId: String = "gemini_2_5_flash",
     val activeCredentialId: String = "",
     val aiModels: List<AiModelProfile> = AiModelCatalog.builtInModels,
-    val fallbackModelIds: List<String> = listOf("gemini_2_5_flash_lite", "firebase_gemini_4_hydrogen", "firebase_gemini_35_lite"),
+    val fallbackModelIds: List<String> = listOf("gemini_2_5_pro", "gemini_2_5_flash_lite", "gemini_2_0_flash"),
     val requestTimeoutSeconds: Int = 25,
     val maxRetries: Int = 2,
     val speedMode: SpeedMode = SpeedMode.MEDIUM,
@@ -88,6 +90,8 @@ class UserPreferencesRepository(private val context: Context) {
         val VOICE_SPEED = floatPreferencesKey("voice_speed")
         val VOICE_VOLUME = floatPreferencesKey("voice_volume")
         val EXTERNAL_TTS_URL = stringPreferencesKey("external_tts_url")
+        val AI_NATURAL_VOICE_ENABLED = booleanPreferencesKey("ai_natural_voice_enabled")
+        val GEMINI_VOICE_PERSONA = stringPreferencesKey("gemini_voice_persona")
 
         // Legacy plaintext key slot — kept only to migrate & erase securely
         val LEGACY_GEMINI_API_KEYS_JSON = stringPreferencesKey("gemini_api_keys_json")
@@ -124,9 +128,9 @@ class UserPreferencesRepository(private val context: Context) {
             ?.split(",")
             ?.map { it.trim() }
             ?.filter { it.isNotBlank() }
-            ?: listOf("gemini_2_5_flash_lite", "firebase_gemini_4_hydrogen", "firebase_gemini_35_lite")
+            ?: listOf("gemini_2_5_pro", "gemini_2_5_flash_lite", "gemini_2_0_flash")
 
-        val lite = p[Keys.LITE_MODE_ENABLED] ?: false
+        val lite = p[Keys.LITE_MODE_ENABLED] ?: true
         val animQuality = p[Keys.ANIMATION_QUALITY]?.let { AnimationQuality.fromId(it) }
             ?: if (lite) AnimationQuality.LOW else AnimationQuality.BALANCED
 
@@ -147,6 +151,8 @@ class UserPreferencesRepository(private val context: Context) {
             voiceSpeed = p[Keys.VOICE_SPEED] ?: 1.0f,
             voiceVolume = p[Keys.VOICE_VOLUME] ?: 0.92f,
             externalTtsUrl = p[Keys.EXTERNAL_TTS_URL] ?: "",
+            aiNaturalVoiceEnabled = p[Keys.AI_NATURAL_VOICE_ENABLED] ?: true,
+            geminiVoicePersona = p[Keys.GEMINI_VOICE_PERSONA] ?: "Aoede",
             aiProviderMode = AiProviderMode.fromId(p[Keys.AI_PROVIDER_MODE] ?: AiProviderMode.AUTO.id),
             activeModelId = activeModelId,
             activeCredentialId = p[Keys.ACTIVE_CREDENTIAL_ID].orEmpty(),
@@ -332,6 +338,13 @@ class UserPreferencesRepository(private val context: Context) {
             it[Keys.VOICE_SPEED] = speed.coerceIn(0.6f, 1.8f)
             it[Keys.VOICE_VOLUME] = volume.coerceIn(0f, 1f)
             it[Keys.EXTERNAL_TTS_URL] = externalUrl.trim()
+        }
+    }
+
+    suspend fun setAiNaturalVoice(enabled: Boolean, persona: String) {
+        context.jarvisPrefsDataStore.edit {
+            it[Keys.AI_NATURAL_VOICE_ENABLED] = enabled
+            it[Keys.GEMINI_VOICE_PERSONA] = persona.trim().ifBlank { "Aoede" }
         }
     }
 

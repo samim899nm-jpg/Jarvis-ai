@@ -42,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -90,11 +92,13 @@ fun HomeScreen(
 ) {
     val palette = LocalJarvisPalette.current
     val activeModel = prefs.aiModels.firstOrNull { it.id == prefs.activeModelId }
-    val greeting = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-        in 5..11 -> "Good morning"
-        in 12..16 -> "Good afternoon"
-        in 17..21 -> "Good evening"
-        else -> "Ready anytime"
+    val greeting = remember {
+        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+            in 5..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            in 17..21 -> "Good evening"
+            else -> "Ready anytime"
+        }
     }
 
     val hasAnyApiKey = modelState.credentials.any { it.enabled && it.apiKey.isNotBlank() }
@@ -231,12 +235,12 @@ fun HomeScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Add Your API Key (1 Step)",
+                                    text = "Paste Gemini API Key (1 Step)",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = palette.accent
                                 )
                                 Text(
-                                    text = "Paste a Gemini or OpenRouter key to power Chat, Voice, Code, Vision & Web — nothing else required.",
+                                    text = "Just paste your Gemini API key — latest Gemini 2.5 runs Chat, Voice, Code, Vision & Web automatically.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.textSecondary
                                 )
@@ -294,7 +298,7 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(JarvisToolId.entries.filter { it != JarvisToolId.GENERAL_ASSISTANT }) { tool ->
+                    items(JarvisToolId.entries.filter { it != JarvisToolId.GENERAL_ASSISTANT }, key = { it.id }) { tool ->
                         V3SurfaceCard(
                             modifier = Modifier.width(156.dp),
                             contentPadding = PaddingValues(13.dp),
@@ -348,7 +352,8 @@ fun HomeScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         recentSessions.take(4).forEach { session ->
-                            V3SurfaceCard(
+                            key(session.id) {
+                                V3SurfaceCard(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                 onClick = { onOpenSession(session) }
                             ) {
@@ -386,6 +391,7 @@ fun HomeScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -404,7 +410,8 @@ fun HomeScreen(
                     Spacer(Modifier.height(6.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         recentActions.take(3).forEach { log ->
-                            V3SurfaceCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+                            key(log.id) {
+                                V3SurfaceCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -432,6 +439,7 @@ fun HomeScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = palette.accent
                                     )
+                                    }
                                 }
                             }
                         }

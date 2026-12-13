@@ -144,14 +144,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         refreshSystemSnapshot()
-        loadInstalledApps()
-        loadContacts()
 
         viewModelScope.launch {
             telemetryProvider.torchState.collect { refreshTelemetryOnly() }
         }
         viewModelScope.launch {
-            userPrefs.collect { prefs ->
+            combine(userPrefs, modelManager.state) { prefs, modState ->
+                prefs to modState
+            }.collect { (prefs, modState) ->
                 femaleVoiceManager.setVoiceSettings(
                     language = prefs.language,
                     voiceName = prefs.voiceName,
@@ -159,6 +159,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     speed = prefs.voiceSpeed,
                     volume = prefs.voiceVolume,
                     externalProviderUrl = prefs.externalTtsUrl
+                )
+                val geminiKeys = modState.credentials
+                    .filter { it.enabled && it.providerType == com.example.ai.AiProviderType.GEMINI_DIRECT && it.apiKey.isNotBlank() }
+                    .let { list ->
+                        val activeFirst = list.filter { it.id == prefs.activeCredentialId } +
+                            list.filterNot { it.id == prefs.activeCredentialId }
+                        activeFirst.map { it.apiKey }
+                    }
+                femaleVoiceManager.setGeminiVoiceConfig(
+                    apiKeys = geminiKeys,
+                    enabled = prefs.aiNaturalVoiceEnabled,
+                    personaName = prefs.geminiVoicePersona
                 )
             }
         }
@@ -330,6 +342,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     fun setAccentPreset(preset: AccentPreset) = viewModelScope.launch { prefsRepo.setAccentPreset(preset) }
     fun setAnimationQuality(quality: AnimationQuality) = viewModelScope.launch { prefsRepo.setAnimationQuality(quality) }
+    fun setLiteModeEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setLiteModeEnabled(enabled) }
     fun setCompactChatMode(compact: Boolean) = viewModelScope.launch { prefsRepo.setCompactChatMode(compact) }
     fun setSpeedMode(mode: SpeedMode) = viewModelScope.launch { prefsRepo.setSpeedMode(mode) }
     fun setMasterPrompt(prompt: String) = viewModelScope.launch { prefsRepo.setMasterPrompt(prompt) }
@@ -343,6 +356,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun updateVoiceSettings(l: AssistantLanguage, v: String, p: Float, s: Float, vol: Float, url: String) =
         viewModelScope.launch { prefsRepo.setVoicePreferences(l, v, p, s, vol, url) }
+    fun setAiNaturalVoice(enabled: Boolean, persona: String) =
+        viewModelScope.launch { prefsRepo.setAiNaturalVoice(enabled, persona) }
     fun setVoiceResponsesEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setVoiceResponsesEnabled(enabled) }
     fun setConfirmSensitiveActions(enabled: Boolean) = viewModelScope.launch { prefsRepo.setConfirmSensitiveActions(enabled) }
     fun setSaveChatHistory(enabled: Boolean) = viewModelScope.launch { prefsRepo.setPrivacyAndBackground(saveHistory = enabled) }

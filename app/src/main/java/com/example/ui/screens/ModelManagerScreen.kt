@@ -88,11 +88,16 @@ fun ModelManagerScreen(
     onSetTimeoutAndRetries: (Int, Int) -> Unit,
     onSetTemperatureAndTokens: (Float, Int) -> Unit,
     onSetMasterPrompt: (String) -> Unit,
+    onQuickSaveGeminiKey: (String) -> Unit = { key ->
+        onSaveCredential("Gemini API Key", AiProviderType.GEMINI_DIRECT, key, "", null)
+    },
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     val palette = LocalJarvisPalette.current
     val appCheck = remember { getAppCheckDiagnosticStatus() }
+    var quickGeminiKey by remember { mutableStateOf("") }
+    var showAdvancedModels by remember { mutableStateOf(false) }
 
     var showKeyDialog by remember { mutableStateOf(false) }
     var editCred by remember { mutableStateOf<StoredApiCredential?>(null) }
@@ -130,73 +135,80 @@ fun ModelManagerScreen(
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
                         }
                         Column {
-                            Text("AI Models & API Keys", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-                            Text("Keystore-encrypted keys, OpenRouter, Gemini & Endpoints", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                            Text("Gemini API Key Setup", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                            Text("Paste only your Gemini API key — latest models run automatically", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                         }
                     }
                 }
             }
 
-            // Live Health Check Card
-            item {
-                V3SurfaceCard(elevated = true, accentBorder = modelState.healthOk == true) {
-                    val badgeColor = when (modelState.healthOk) {
-                        true -> palette.accent
-                        false -> palette.danger
-                        null -> palette.accentCyan
-                    }
+            // 1-Tap Gemini API Key Card (No model setup needed)
+            item(key = "quick_gemini_card") {
+                V3SurfaceCard(elevated = true, accentBorder = true) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        V3StatusPill(
-                            label = when (modelState.healthOk) {
-                                true -> "Connection Verified"
-                                false -> "Check Required"
-                                null -> "Untested"
-                            },
-                            color = badgeColor
+                        Text(
+                            text = "1-Tap Gemini API Key",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary
                         )
+                        V3StatusPill(
+                            label = if (modelState.healthOk == true) "Active" else "Auto Gemini 2.5",
+                            color = if (modelState.healthOk == true) palette.accent else palette.accentCyan
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Just paste your Gemini API key (AIza...). Latest Gemini 2.5 Flash, Pro & Flash-Lite work automatically across all tools — nothing else to add.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = quickGeminiKey,
+                        onValueChange = { quickGeminiKey = it },
+                        label = { Text("Paste Gemini API Key (AIza...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("quick_gemini_key_input"),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Button(
+                            onClick = {
+                                val clean = quickGeminiKey.trim()
+                                if (clean.isNotBlank()) {
+                                    onQuickSaveGeminiKey(clean)
+                                    quickGeminiKey = ""
+                                }
+                            },
+                            enabled = quickGeminiKey.trim().isNotBlank(),
+                            modifier = Modifier.weight(1f).testTag("quick_gemini_key_save_btn"),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                        ) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Activate Gemini")
+                        }
+                        OutlinedButton(
                             onClick = onRunHealthCheck,
                             enabled = !modelState.isTestingHealth,
-                            modifier = Modifier.testTag("model_health_check_btn"),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                            modifier = Modifier.testTag("model_health_check_btn")
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (modelState.isTestingHealth) "Testing..." else "Health Check")
+                            Text(if (modelState.isTestingHealth) "Testing..." else "Test")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(modelState.healthSummary, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Firebase App Check: ${appCheck.providerMode} — ${appCheck.summary}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textMuted
-                    )
-                }
-            }
-
-            // Routing Mode
-            item {
-                V3SurfaceCard {
-                    V3SectionHeader(title = "Provider Routing Mode")
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AiProviderMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = prefs.aiProviderMode == mode,
-                                onClick = { onSetProviderMode(mode) },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
+                    Text(modelState.healthSummary, style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
                 }
             }
 
@@ -376,203 +388,254 @@ fun ModelManagerScreen(
                 }
             }
 
-            // Models & Fallback Chain
-            item {
-                V3SectionHeader(
-                    title = "AI Models & Fallbacks",
-                    subtitle = "Select active model or add custom model IDs",
-                    trailing = {
-                        OutlinedButton(
-                            onClick = {
-                                editModel = null
-                                modelName = ""
-                                modelSlug = ""
-                                modelProvider = AiProviderType.OPENROUTER
-                                modelVision = true
-                                modelBaseUrl = ""
-                                showModelDialog = true
-                            },
-                            modifier = Modifier.testTag("add_custom_model_btn")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add Model")
-                        }
-                    }
-                )
-            }
-
-            if (showModelDialog) {
-                item(key = "inline_model_editor") {
-                    V3SurfaceCard(elevated = true, accentBorder = true) {
-                        Text(
-                            text = if (editModel == null) "Add Custom Model" else "Edit Custom Model",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            listOf(AiProviderType.GEMINI_DIRECT, AiProviderType.OPENROUTER, AiProviderType.CUSTOM_OPENAI).forEach { p ->
-                                FilterChip(selected = modelProvider == p, onClick = { modelProvider = p }, label = { Text(p.label) })
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = modelName,
-                            onValueChange = { modelName = it },
-                            label = { Text("Display Name") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("custom_model_name_input")
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = modelSlug,
-                            onValueChange = { modelSlug = it },
-                            label = { Text("Model Slug / ID") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("custom_model_slug_input")
-                        )
-                        if (modelProvider == AiProviderType.CUSTOM_OPENAI) {
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = modelBaseUrl,
-                                onValueChange = { modelBaseUrl = it },
-                                label = { Text("Endpoint URL override (optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = modelVision, onCheckedChange = { modelVision = it })
-                            Text("Supports image vision", color = palette.textPrimary)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(onClick = { showModelDialog = false }) { Text("Cancel") }
-                            Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    onSaveCustomModel(modelName, modelSlug, modelProvider, modelVision, 128_000, modelBaseUrl, editModel?.id)
-                                    showModelDialog = false
-                                },
-                                modifier = Modifier.testTag("custom_model_save_btn"),
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
-                            ) { Text("Save Model") }
-                        }
-                    }
-                }
-            }
-
-            items(prefs.aiModels, key = { it.id }) { m ->
-                val isActive = m.id == prefs.activeModelId
-                val isFallback = m.id in prefs.fallbackModelIds
-                V3SurfaceCard(
-                    accentBorder = isActive,
-                    onClick = { onSelectModel(m.id) },
-                    modifier = Modifier.testTag("model_card_${m.id}")
-                ) {
+            // Collapsible Advanced Models & Routing (Optional — Gemini key works without opening this)
+            item(key = "advanced_models_toggle") {
+                val activeName = prefs.aiModels.firstOrNull { it.id == prefs.activeModelId }?.displayName ?: "Gemini 2.5 Flash"
+                V3SurfaceCard(onClick = { showAdvancedModels = !showAdvancedModels }) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (isActive) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = "Active", tint = palette.accent, modifier = Modifier.size(18.dp))
-                                }
-                                Text(m.displayName, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.textPrimary)
-                            }
+                            Text("Advanced: Models, Routing & Prompts", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                             Text(
-                                text = "${m.providerType.label} • ${m.modelSlug}",
+                                text = "Auto: $activeName • ${prefs.aiProviderMode.label}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary
                             )
                         }
-                        Switch(checked = m.enabled, onCheckedChange = { onToggleModelEnabled(m.id) })
+                        Text(
+                            text = if (showAdvancedModels) "Hide" else "Customize",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.accent
+                        )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = isFallback, onCheckedChange = { onToggleFallbackModel(m.id) })
-                            Text("Fallback", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                }
+            }
+
+            if (showAdvancedModels) {
+                item(key = "routing_mode_card") {
+                    V3SurfaceCard {
+                        V3SectionHeader(title = "Provider Routing Mode")
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AiProviderMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = prefs.aiProviderMode == mode,
+                                    onClick = { onSetProviderMode(mode) },
+                                    label = { Text(mode.label) }
+                                )
+                            }
                         }
-                        if (!m.isBuiltIn) {
-                            Row {
-                                IconButton(onClick = {
-                                    editModel = m
-                                    modelName = m.displayName
-                                    modelSlug = m.modelSlug
-                                    modelProvider = m.providerType
-                                    modelVision = m.supportsVision
-                                    modelBaseUrl = m.customBaseUrl
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "App Check status: ${appCheck.providerMode} — ${appCheck.summary}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textMuted
+                        )
+                    }
+                }
+
+                item(key = "models_section_header") {
+                    V3SectionHeader(
+                        title = "AI Models & Fallbacks",
+                        subtitle = "Optional: built-in Gemini 2.5 models work automatically",
+                        trailing = {
+                            OutlinedButton(
+                                onClick = {
+                                    editModel = null
+                                    modelName = ""
+                                    modelSlug = ""
+                                    modelProvider = AiProviderType.OPENROUTER
+                                    modelVision = true
+                                    modelBaseUrl = ""
                                     showModelDialog = true
-                                }) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "Edit Model", tint = palette.textSecondary)
+                                },
+                                modifier = Modifier.testTag("add_custom_model_btn")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add Model")
+                            }
+                        }
+                    )
+                }
+
+                if (showModelDialog) {
+                    item(key = "inline_model_editor") {
+                        V3SurfaceCard(elevated = true, accentBorder = true) {
+                            Text(
+                                text = if (editModel == null) "Add Custom Model" else "Edit Custom Model",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(AiProviderType.GEMINI_DIRECT, AiProviderType.OPENROUTER, AiProviderType.CUSTOM_OPENAI).forEach { p ->
+                                    FilterChip(selected = modelProvider == p, onClick = { modelProvider = p }, label = { Text(p.label) })
                                 }
-                                IconButton(onClick = { onDeleteModel(m.id) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Model", tint = palette.danger)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = modelName,
+                                onValueChange = { modelName = it },
+                                label = { Text("Display Name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("custom_model_name_input")
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = modelSlug,
+                                onValueChange = { modelSlug = it },
+                                label = { Text("Model Slug / ID") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("custom_model_slug_input")
+                            )
+                            if (modelProvider == AiProviderType.CUSTOM_OPENAI) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = modelBaseUrl,
+                                    onValueChange = { modelBaseUrl = it },
+                                    label = { Text("Endpoint URL override (optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = modelVision, onCheckedChange = { modelVision = it })
+                                Text("Supports image vision", color = palette.textPrimary)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(onClick = { showModelDialog = false }) { Text("Cancel") }
+                                Spacer(Modifier.width(8.dp))
+                                Button(
+                                    onClick = {
+                                        onSaveCustomModel(modelName, modelSlug, modelProvider, modelVision, 128_000, modelBaseUrl, editModel?.id)
+                                        showModelDialog = false
+                                    },
+                                    modifier = Modifier.testTag("custom_model_save_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                ) { Text("Save Model") }
+                            }
+                        }
+                    }
+                }
+
+                items(prefs.aiModels, key = { it.id }) { m ->
+                    val isActive = m.id == prefs.activeModelId
+                    val isFallback = m.id in prefs.fallbackModelIds
+                    V3SurfaceCard(
+                        accentBorder = isActive,
+                        onClick = { onSelectModel(m.id) },
+                        modifier = Modifier.testTag("model_card_${m.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (isActive) {
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Active", tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    }
+                                    Text(m.displayName, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.textPrimary)
+                                }
+                                Text(
+                                    text = "${m.providerType.label} • ${m.modelSlug}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Switch(checked = m.enabled, onCheckedChange = { onToggleModelEnabled(m.id) })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = isFallback, onCheckedChange = { onToggleFallbackModel(m.id) })
+                                Text("Fallback", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                            }
+                            if (!m.isBuiltIn) {
+                                Row {
+                                    IconButton(onClick = {
+                                        editModel = m
+                                        modelName = m.displayName
+                                        modelSlug = m.modelSlug
+                                        modelProvider = m.providerType
+                                        modelVision = m.supportsVision
+                                        modelBaseUrl = m.customBaseUrl
+                                        showModelDialog = true
+                                    }) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit Model", tint = palette.textSecondary)
+                                    }
+                                    IconButton(onClick = { onDeleteModel(m.id) }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Model", tint = palette.danger)
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // Network Timeouts, Retries, Temperature, Master Prompt
-            item {
-                V3SurfaceCard {
-                    V3SectionHeader(title = "Generation & Reliability")
-                    Spacer(Modifier.height(10.dp))
-                    Text("Speed Profile", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SpeedMode.entries.forEach { sm ->
-                            FilterChip(
-                                selected = prefs.speedMode == sm,
-                                onClick = { onSetSpeedMode(sm) },
-                                label = { Text(sm.label) }
-                            )
+                item(key = "generation_settings_card") {
+                    V3SurfaceCard {
+                        V3SectionHeader(title = "Generation & Reliability")
+                        Spacer(Modifier.height(10.dp))
+                        Text("Speed Profile", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SpeedMode.entries.forEach { sm ->
+                                FilterChip(
+                                    selected = prefs.speedMode == sm,
+                                    onClick = { onSetSpeedMode(sm) },
+                                    label = { Text(sm.label) }
+                                )
+                            }
                         }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text("Timeout: ${prefs.requestTimeoutSeconds}s • Max Retries: ${prefs.maxRetries}", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
-                    Slider(
-                        value = prefs.requestTimeoutSeconds.toFloat(),
-                        onValueChange = { onSetTimeoutAndRetries(it.toInt(), prefs.maxRetries) },
-                        valueRange = 10f..90f
-                    )
-                    Slider(
-                        value = prefs.maxRetries.toFloat(),
-                        onValueChange = { onSetTimeoutAndRetries(prefs.requestTimeoutSeconds, it.toInt()) },
-                        valueRange = 0f..4f,
-                        steps = 3
-                    )
-                    Text("Temperature: ${"%.2f".format(prefs.aiTemperature)}", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
-                    Slider(
-                        value = prefs.aiTemperature,
-                        onValueChange = { onSetTemperatureAndTokens(it, prefs.aiMaxTokens) },
-                        valueRange = 0.05f..1.3f
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = masterPromptInput,
-                        onValueChange = { masterPromptInput = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Custom System Instructions") },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { onSetMasterPrompt(masterPromptInput) }) {
-                        Text("Save Instructions")
+                        Spacer(Modifier.height(8.dp))
+                        Text("Timeout: ${prefs.requestTimeoutSeconds}s • Max Retries: ${prefs.maxRetries}", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                        Slider(
+                            value = prefs.requestTimeoutSeconds.toFloat(),
+                            onValueChange = { onSetTimeoutAndRetries(it.toInt(), prefs.maxRetries) },
+                            valueRange = 10f..90f
+                        )
+                        Slider(
+                            value = prefs.maxRetries.toFloat(),
+                            onValueChange = { onSetTimeoutAndRetries(prefs.requestTimeoutSeconds, it.toInt()) },
+                            valueRange = 0f..4f,
+                            steps = 3
+                        )
+                        Text("Temperature: ${"%.2f".format(prefs.aiTemperature)}", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                        Slider(
+                            value = prefs.aiTemperature,
+                            onValueChange = { onSetTemperatureAndTokens(it, prefs.aiMaxTokens) },
+                            valueRange = 0.05f..1.3f
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = masterPromptInput,
+                            onValueChange = { masterPromptInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Custom System Instructions") },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = { onSetMasterPrompt(masterPromptInput) }) {
+                            Text("Save Instructions")
+                        }
                     }
                 }
             }

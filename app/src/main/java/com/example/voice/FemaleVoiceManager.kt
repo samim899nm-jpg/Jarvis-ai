@@ -7,6 +7,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -14,11 +15,13 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import com.example.ai.SpeechCleaner
 import com.example.model.AssistantLanguage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,7 +47,8 @@ data class VoiceOptionItem(
     val displayLabel: String,
     val localeTag: String,
     val isFemaleHeuristic: Boolean,
-    val requiresNetwork: Boolean
+    val requiresNetwork: Boolean,
+    val qualityScore: Int = 0
 )
 
 data class TtsEngineInfo(
@@ -72,6 +76,10 @@ data class FemaleVoiceUiState(
     val speed: Float = 1.00f,
     val volume: Float = 0.92f,
     val externalTtsProviderUrl: String = "",
+    val aiNaturalVoiceEnabled: Boolean = true,
+    val geminiVoicePersona: String = "Aoede",
+    val isAiVoiceActive: Boolean = false,
+    val lastVoiceEngineLabel: String = "Android Neural TTS",
     val voiceAvailabilityWarning: String? = null,
     val missingFemaleVoiceForLanguage: Boolean = false,
     val recognizerAvailable: Boolean = false,
@@ -139,7 +147,13 @@ object VoiceCatalogAdvisor {
             }
         }
 
-        val matchingLang = voices.filter { it.localeTag.lowercase(Locale.ROOT).startsWith(langCode) }
+        val matchingLang = voices
+            .filter { it.localeTag.lowercase(Locale.ROOT).startsWith(langCode) }
+            .sortedWith(
+                compareByDescending<VoiceOptionItem> { it.isFemaleHeuristic }
+                    .thenByDescending { it.qualityScore }
+                    .thenByDescending { it.name.contains("network", ignoreCase = true) || it.requiresNetwork }
+            )
         val langFemale = matchingLang.firstOrNull { it.isFemaleHeuristic }
         if (langFemale != null) {
             return VoiceSelectionAdvice(langFemale.name, null, missingFemaleForLanguage = false)
@@ -161,18 +175,20 @@ object VoiceCatalogAdvisor {
             )
         }
 
-        val englishFemale = voices.firstOrNull { it.localeTag.lowercase(Locale.ROOT).startsWith("en") && it.isFemaleHeuristic }
+        val englishFemale = voices
+            .filter { it.localeTag.lowercase(Locale.ROOT).startsWith("en") && it.isFemaleHeuristic }
+            .maxByOrNull { it.qualityScore + if (it.requiresNetwork) 100 else 0 }
         if (matchingLang.isNotEmpty()) {
             return VoiceSelectionAdvice(
                 selectedVoiceName = englishFemale?.name.orEmpty(),
-                warningMessage = "No female $langDisplay voice is installed (only male voices detected). Refusing silent switch to male voice — tap Install Voice Data or configure External TTS.",
+                warningMessage = "No female $langDisplay voice is installed (only male voices detected). Refusing silent switch to male voice — tap Install Voice Data or use Gemini AI Natural Voice.",
                 missingFemaleForLanguage = true
             )
         }
 
         return VoiceSelectionAdvice(
             selectedVoiceName = englishFemale?.name.orEmpty(),
-            warningMessage = "No $langDisplay TTS voice pack is installed on this device. Install Google Speech voice data in Settings.",
+            warningMessage = "No $langDisplay TTS voice pack is installed on this device. Install Google Speech voice data or add a Gemini API key for AI Natural Voice.",
             missingFemaleForLanguage = true
         )
     }
@@ -210,6 +226,10 @@ class FemaleVoiceManager(
 ) : TextToSpeech.OnInitListener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val geminiTtsClient = GeminiNaturalTtsClient()
+    @Volatile
+    private var geminiApiKeys: List<String> = emptyList()
+    private var geminiKeyCursor: Int = 0
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var playbackJob: Job? = null
@@ -223,6 +243,21 @@ class FemaleVoiceManager(
         )
     )
     val state: StateFlow<FemaleVoiceUiState> = _state.asStateFlow()
+
+    fun setGeminiVoiceConfig(apiKeys: List<String>, enabled: Boolean, personaName: String) {
+        geminiApiKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }
+        val resolvedPersona = GeminiVoicePersona.fromName(personaName).voiceName
+        val engineLabel = if (enabled && geminiApiKeys.isNotEmpty()) {
+            "Gemini AI ($resolvedPersona)"
+        } else {
+            "Android Neural TTS"
+        }
+        _state.value = _state.value.copy(
+            aiNaturalVoiceEnabled = enabled,
+            geminiVoicePersona = resolvedPersona,
+            lastVoiceEngineLabel = engineLabel
+        )
+    }
 
     @Volatile
     private var activeSynthUtteranceId: String? = null
@@ -304,18 +339,22 @@ class FemaleVoiceManager(
             }
             .sortedWith(
                 compareByDescending<Voice> { VoiceCatalogAdvisor.isFemaleVoiceDescriptor(it.name, it.features ?: emptySet()) }
+                    .thenByDescending { it.quality }
+                    .thenByDescending { it.isNetworkConnectionRequired }
                     .thenBy { it.locale.language }
                     .thenBy { it.name }
             )
             .map { v ->
                 val female = VoiceCatalogAdvisor.isFemaleVoiceDescriptor(v.name, v.features ?: emptySet())
                 val tag = v.locale.toLanguageTag()
+                val neuralHint = if (v.isNetworkConnectionRequired || v.quality >= Voice.QUALITY_HIGH) " • Neural" else ""
                 VoiceOptionItem(
                     name = v.name,
-                    displayLabel = "${v.locale.displayLanguage} ($tag) - ${v.name.takeLast(14)}${if (female) " [Female]" else ""}",
+                    displayLabel = "${v.locale.displayLanguage} ($tag) - ${v.name.takeLast(12)}${if (female) " [Female]" else ""}$neuralHint",
                     localeTag = tag,
                     isFemaleHeuristic = female,
-                    requiresNetwork = v.isNetworkConnectionRequired
+                    requiresNetwork = v.isNetworkConnectionRequired,
+                    qualityScore = v.quality
                 )
             }
 
@@ -369,10 +408,12 @@ class FemaleVoiceManager(
         }
         engine.language = locale
         val match = rawVoices.firstOrNull { it.name == voiceName }
-            ?: rawVoices.firstOrNull {
-                it.locale.language.equals(locale.language, ignoreCase = true) &&
-                    VoiceCatalogAdvisor.isFemaleVoiceDescriptor(it.name, it.features ?: emptySet())
-            }
+            ?: rawVoices
+                .filter {
+                    it.locale.language.equals(locale.language, ignoreCase = true) &&
+                        VoiceCatalogAdvisor.isFemaleVoiceDescriptor(it.name, it.features ?: emptySet())
+                }
+                .maxByOrNull { it.quality + if (it.isNetworkConnectionRequired) 100 else 0 }
         if (match != null) {
             engine.voice = match
         }
@@ -402,33 +443,188 @@ class FemaleVoiceManager(
             return
         }
 
-        if (!_state.value.ttsReady) return
-        val engine = tts ?: return
-
         if (interrupt) {
             stopAudioPlaybackOnly()
-            engine.stop()
+            tts?.stop()
         }
-        applyLanguageAndVoice(_state.value.selectedLanguage, _state.value.selectedVoiceName)
 
-        // Synthesize to WAV file so AudioTrack plays real audio and drives real PCM RMS orb reactivity + true pause/resume
-        playbackJob = scope.launch {
-            val wavFile = File(context.cacheDir, "jarvis_utt_${System.currentTimeMillis()}.wav")
-            val synthesized = withContext(Dispatchers.IO) {
-                synthesizeToWavFile(engine, clean, wavFile)
-            }
-            if (synthesized && wavFile.exists() && wavFile.length() > 64L) {
-                playWavWithRealAmplitude(wavFile)
-                wavFile.delete()
-            } else {
-                wavFile.delete()
-                // Fallback direct TTS speak if OEM engine restricts synthesizeToFile
-                val params = Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, _state.value.volume)
-                    putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+        // Priority 1: Gemini AI Natural Neural Voice (if Gemini API key exists & enabled)
+        val keys = geminiApiKeys
+        if (_state.value.aiNaturalVoiceEnabled && keys.isNotEmpty()) {
+            val persona = _state.value.geminiVoicePersona
+            playbackJob = scope.launch {
+                val playedViaGemini = speakWithGeminiNaturalVoice(clean, keys, persona)
+                if (!playedViaGemini && isActive) {
+                    speakViaDeviceTtsInternal(clean)
                 }
-                engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "jarvis_direct_${System.currentTimeMillis()}")
             }
+            return
+        }
+
+        // Priority 2: Best Android Neural / High-Quality TTS voice
+        playbackJob = scope.launch {
+            speakViaDeviceTtsInternal(clean)
+        }
+    }
+
+    private suspend fun speakWithGeminiNaturalVoice(
+        cleanText: String,
+        keys: List<String>,
+        persona: String
+    ): Boolean {
+        val chunks = SpeechCleaner.splitNaturalChunks(cleanText, maxChunkChars = 340)
+        if (chunks.isEmpty()) return false
+
+        _state.value = _state.value.copy(
+            isAiVoiceActive = true,
+            lastVoiceEngineLabel = "Gemini AI ($persona)"
+        )
+
+        var anyPlayed = false
+        var nextDeferred = scope.async(Dispatchers.IO) {
+            geminiTtsClient.synthesizePcm(
+                apiKeys = keys,
+                text = chunks.first(),
+                voiceName = persona,
+                startKeyIndex = geminiKeyCursor
+            )
+        }
+
+        for (index in chunks.indices) {
+            val currentResult = nextDeferred.await()
+            if (currentResult !is GeminiTtsResult.Success) {
+                if (!anyPlayed) {
+                    _state.value = _state.value.copy(
+                        isAiVoiceActive = false,
+                        lastVoiceEngineLabel = "Android Neural TTS"
+                    )
+                    return false
+                }
+                break
+            }
+
+            // Pre-fetch next chunk while playing the current PCM buffer so multi-sentence replies flow smoothly
+            nextDeferred = if (index + 1 < chunks.size) {
+                scope.async(Dispatchers.IO) {
+                    geminiTtsClient.synthesizePcm(
+                        apiKeys = keys,
+                        text = chunks[index + 1],
+                        voiceName = persona,
+                        startKeyIndex = geminiKeyCursor
+                    )
+                }
+            } else {
+                scope.async { GeminiTtsResult.Failure("End") }
+            }
+
+            geminiKeyCursor = (geminiKeyCursor + 1) % keys.size.coerceAtLeast(1)
+            anyPlayed = true
+            playRawPcmStream(
+                pcmBytes = currentResult.pcmBytes,
+                sampleRate = currentResult.sampleRate,
+                isLastChunk = index == chunks.lastIndex
+            )
+        }
+
+        if (anyPlayed) {
+            onPlaybackFinished()
+        }
+        return anyPlayed
+    }
+
+    private suspend fun playRawPcmStream(
+        pcmBytes: ByteArray,
+        sampleRate: Int,
+        isLastChunk: Boolean
+    ) {
+        withContext(Dispatchers.IO) {
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(4096)
+
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+
+            activeAudioTrack = track
+            track.setVolume(_state.value.volume)
+            runCatching {
+                val speed = _state.value.speed.coerceIn(0.65f, 1.75f)
+                if (speed != 1.0f) {
+                    track.playbackParams = PlaybackParams().setSpeed(speed)
+                }
+            }
+            track.play()
+
+            scope.launch(Dispatchers.Main.immediate) {
+                _state.value = _state.value.copy(isSpeaking = true, isPaused = false, errorMessage = null)
+            }
+
+            val chunkSize = 2400
+            var offset = 0
+            while (offset < pcmBytes.size && isActive) {
+                if (_state.value.isPaused) {
+                    delay(60L)
+                    continue
+                }
+                val toWrite = minOf(chunkSize, pcmBytes.size - offset)
+                val slice = pcmBytes.copyOfRange(offset, offset + toWrite)
+                val rms = VoiceCatalogAdvisor.computeNormalizedPcmRms(slice, toWrite, 16)
+                _state.value = _state.value.copy(liveAudioAmplitude = rms)
+                track.write(slice, 0, toWrite)
+                offset += toWrite
+            }
+
+            if (isLastChunk) {
+                runCatching { delay(90L) }
+            }
+            runCatching {
+                track.stop()
+                track.release()
+            }
+            if (activeAudioTrack == track) activeAudioTrack = null
+        }
+    }
+
+    private suspend fun speakViaDeviceTtsInternal(clean: String) {
+        if (!_state.value.ttsReady) return
+        val engine = tts ?: return
+        applyLanguageAndVoice(_state.value.selectedLanguage, _state.value.selectedVoiceName)
+        _state.value = _state.value.copy(
+            isAiVoiceActive = false,
+            lastVoiceEngineLabel = "Android Neural TTS"
+        )
+
+        val wavFile = File(context.cacheDir, "jarvis_utt_${System.currentTimeMillis()}.wav")
+        val synthesized = withContext(Dispatchers.IO) {
+            synthesizeToWavFile(engine, clean, wavFile)
+        }
+        if (synthesized && wavFile.exists() && wavFile.length() > 64L) {
+            playWavWithRealAmplitude(wavFile)
+            wavFile.delete()
+        } else {
+            wavFile.delete()
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, _state.value.volume)
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            }
+            engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, "jarvis_direct_${System.currentTimeMillis()}")
         }
     }
 

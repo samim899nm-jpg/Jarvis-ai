@@ -129,7 +129,10 @@ fun JarvisAiOrb(
     )
 
     val particleCount = remember(quality) { quality.particleCount }
+    val isLiteQuality = quality == AnimationQuality.LOW
     val interactionSource = remember { MutableInteractionSource() }
+    val ringPath = remember { Path() }
+    val sphereClip = remember { Path() }
 
     Box(
         modifier = modifier
@@ -175,8 +178,8 @@ fun JarvisAiOrb(
             // 2. Audio-reactive outer resonance ring
             if (state == AiOrbState.LISTENING || state == AiOrbState.SPEAKING) {
                 val ringRadius = coreRadius * (1.16f + liveAudio * 0.18f)
-                val segs = if (quality == AnimationQuality.LOW) 24 else 48
-                val ringPath = Path()
+                val segs = if (isLiteQuality) 20 else 48
+                ringPath.reset()
                 for (i in 0..segs) {
                     val angle = (i.toFloat() / segs) * (2.0 * PI).toFloat()
                     val harmonic = sin(angle * 4f + phaseCycle * 2f) * 0.045f * liveAudio +
@@ -222,16 +225,15 @@ fun JarvisAiOrb(
             }
 
             // 3. Clipped spherical plasma core
-            val sphereClip = Path().apply {
-                addOval(
-                    androidx.compose.ui.geometry.Rect(
-                        center.x - coreRadius,
-                        center.y - coreRadius,
-                        center.x + coreRadius,
-                        center.y + coreRadius
-                    )
+            sphereClip.reset()
+            sphereClip.addOval(
+                androidx.compose.ui.geometry.Rect(
+                    center.x - coreRadius,
+                    center.y - coreRadius,
+                    center.x + coreRadius,
+                    center.y + coreRadius
                 )
-            }
+            )
 
             clipPath(sphereClip) {
                 // Deep spherical base gradient
@@ -249,6 +251,8 @@ fun JarvisAiOrb(
                     radius = coreRadius
                 )
 
+                val lobeBlend = if (isLiteQuality) BlendMode.SrcOver else BlendMode.Plus
+
                 // Moving internal plasma lobe 1
                 val lobe1Center = Offset(
                     x = center.x + cos(phaseCycle) * coreRadius * 0.34f,
@@ -257,8 +261,8 @@ fun JarvisAiOrb(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            primaryColor.copy(alpha = 0.85f),
-                            primaryColor.copy(alpha = 0.28f),
+                            primaryColor.copy(alpha = if (isLiteQuality) 0.72f else 0.85f),
+                            primaryColor.copy(alpha = 0.24f),
                             Color.Transparent
                         ),
                         center = lobe1Center,
@@ -266,36 +270,38 @@ fun JarvisAiOrb(
                     ),
                     center = lobe1Center,
                     radius = coreRadius * 0.92f,
-                    blendMode = BlendMode.Plus
+                    blendMode = lobeBlend
                 )
 
-                // Counter-rotating plasma lobe 2
-                val lobe2Center = Offset(
-                    x = center.x + cos(-phaseCycle * 1.3f + 1.8f) * coreRadius * 0.38f,
-                    y = center.y + sin(-phaseCycle * 0.9f + 1.1f) * coreRadius * 0.32f
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            secondaryColor.copy(alpha = 0.78f),
-                            secondaryColor.copy(alpha = 0.20f),
-                            Color.Transparent
+                // Counter-rotating plasma lobe 2 (skipped in Lite mode for low-end GPUs)
+                if (!isLiteQuality) {
+                    val lobe2Center = Offset(
+                        x = center.x + cos(-phaseCycle * 1.3f + 1.8f) * coreRadius * 0.38f,
+                        y = center.y + sin(-phaseCycle * 0.9f + 1.1f) * coreRadius * 0.32f
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                secondaryColor.copy(alpha = 0.78f),
+                                secondaryColor.copy(alpha = 0.20f),
+                                Color.Transparent
+                            ),
+                            center = lobe2Center,
+                            radius = coreRadius * 0.86f
                         ),
                         center = lobe2Center,
-                        radius = coreRadius * 0.86f
-                    ),
-                    center = lobe2Center,
-                    radius = coreRadius * 0.86f,
-                    blendMode = BlendMode.Plus
-                )
+                        radius = coreRadius * 0.86f,
+                        blendMode = BlendMode.Plus
+                    )
+                }
 
                 // Inner luminous core flare proportional to voice activity
                 val coreGlowRadius = coreRadius * (0.45f + liveAudio * 0.28f + breath * 0.08f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.28f + liveAudio * 0.35f),
-                            primaryColor.copy(alpha = 0.25f),
+                            Color.White.copy(alpha = 0.26f + liveAudio * 0.32f),
+                            primaryColor.copy(alpha = 0.22f),
                             Color.Transparent
                         ),
                         center = center,
@@ -303,23 +309,25 @@ fun JarvisAiOrb(
                     ),
                     center = center,
                     radius = coreGlowRadius,
-                    blendMode = BlendMode.Plus
+                    blendMode = lobeBlend
                 )
 
-                // Specular glass highlight at top-left
-                val specCenter = Offset(center.x - coreRadius * 0.32f, center.y - coreRadius * 0.34f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.36f),
-                            Color.Transparent
+                // Specular glass highlight at top-left (skipped in Lite mode)
+                if (!isLiteQuality) {
+                    val specCenter = Offset(center.x - coreRadius * 0.32f, center.y - coreRadius * 0.34f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.36f),
+                                Color.Transparent
+                            ),
+                            center = specCenter,
+                            radius = coreRadius * 0.42f
                         ),
                         center = specCenter,
                         radius = coreRadius * 0.42f
-                    ),
-                    center = specCenter,
-                    radius = coreRadius * 0.42f
-                )
+                    )
+                }
 
                 // Dynamic light particles inside sphere
                 for (i in 0 until particleCount) {

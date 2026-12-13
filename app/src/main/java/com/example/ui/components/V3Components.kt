@@ -210,23 +210,18 @@ fun V3AudioWaveform(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val mid = (barCount - 1) / 2f
+        val activeColor = if (isActive) accentColor else palette.borderStrong
+        val secondaryColor = if (isActive) palette.accentCyan else palette.border
         for (i in 0 until barCount) {
             val dist = abs(i - mid) / mid.coerceAtLeast(1f)
             val envelope = (1f - dist * 0.72f) * (0.65f + 0.35f * abs(sin(i * 1.15f + smoothed * 5f)))
             val fraction = if (isActive) (smoothed * envelope).coerceIn(0.14f, 1f) else 0.12f
+            val barColor = if (i % 2 == 0) activeColor else secondaryColor
             Box(
                 modifier = Modifier
                     .width(3.dp)
                     .height(maxBarHeight * fraction)
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                if (isActive) accentColor else palette.borderStrong,
-                                if (isActive) palette.accentCyan else palette.border
-                            )
-                        )
-                    )
+                    .background(barColor, RoundedCornerShape(50))
             )
         }
     }

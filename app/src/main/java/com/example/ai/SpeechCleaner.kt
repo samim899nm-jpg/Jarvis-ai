@@ -73,9 +73,56 @@ object SpeechCleaner {
             .replace("%", " percent ")
             .replace("+", " plus ")
 
+        t = t.replace(Regex("https?://\\S+"), if (bn) " লিংক " else " link ")
         t = t.replace(Regex("[*#`_>{}\\[\\]()<>|~]"), " ")
         t = STRAY.matcher(t).replaceAll(" ")
         return t.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * Splits cleaned speech text into natural sentence-sized chunks so Gemini AI Voice starts
+     * speaking quickly while maintaining expressive intonation across paragraphs.
+     */
+    fun splitNaturalChunks(text: String, maxChunkChars: Int = 360): List<String> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+        if (clean.length <= maxChunkChars) return listOf(clean)
+
+        val sentences = clean.split(Regex("(?<=[.!?।\\n])\\s+"))
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+
+        for (rawSentence in sentences) {
+            val s = rawSentence.trim()
+            if (s.isEmpty()) continue
+            if (s.length > maxChunkChars) {
+                if (current.isNotEmpty()) {
+                    chunks += current.toString().trim()
+                    current.clear()
+                }
+                var idx = 0
+                while (idx < s.length) {
+                    val end = minOf(idx + maxChunkChars, s.length)
+                    val breakAt = if (end < s.length) {
+                        s.lastIndexOf(' ', end).takeIf { it > idx + 40 } ?: end
+                    } else end
+                    chunks += s.substring(idx, breakAt).trim()
+                    idx = breakAt
+                    while (idx < s.length && s[idx] == ' ') idx++
+                }
+                continue
+            }
+            if (current.isNotEmpty() && current.length + 1 + s.length > maxChunkChars) {
+                chunks += current.toString().trim()
+                current.clear()
+            }
+            if (current.isNotEmpty()) current.append(' ')
+            current.append(s)
+        }
+        if (current.isNotEmpty()) {
+            chunks += current.toString().trim()
+        }
+        return chunks
     }
 
     private fun cmd(t: String, name: String, rep: String): String {

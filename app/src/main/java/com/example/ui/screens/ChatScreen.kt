@@ -154,10 +154,18 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, chatState.streamingText) {
+    LaunchedEffect(messages.size) {
         val targetIdx = messages.size + (if (chatState.isStreaming) 1 else 0)
         if (targetIdx > 0) {
             runCatching { listState.animateScrollToItem(targetIdx - 1) }
+        }
+    }
+    LaunchedEffect(chatState.isStreaming, chatState.streamingText.length) {
+        if (chatState.isStreaming) {
+            val targetIdx = messages.size
+            if (targetIdx >= 0) {
+                runCatching { listState.scrollToItem(targetIdx) }
+            }
         }
     }
 
@@ -347,8 +355,8 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (!hasConfiguredApiKey) "No API key added yet — tap to add Gemini or OpenRouter key"
-                            else "API key check needed — tap to update key",
+                            text = if (!hasConfiguredApiKey) "Paste your Gemini API key (no model setup needed)"
+                            else "Gemini API key check needed — tap to update",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.warning,
                             modifier = Modifier.weight(1f)
@@ -503,7 +511,7 @@ fun ChatScreen(
                     modifier = Modifier.height(340.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filtered.size) { i ->
+                    items(filtered.size, key = { idx -> filtered[idx].id }) { i ->
                         val s = filtered[i]
                         V3SurfaceCard(
                             accentBorder = s.id == chatState.activeSessionId,

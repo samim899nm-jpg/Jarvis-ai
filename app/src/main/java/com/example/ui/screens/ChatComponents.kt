@@ -154,8 +154,11 @@ fun ChatMessageCard(
                         segments.forEach { seg ->
                             when (seg) {
                                 is MarkdownSegment.TextBlock -> {
+                                    val formattedText = remember(seg.text, palette.accentCyan) {
+                                        formatInlineMarkdown(seg.text, palette.accentCyan)
+                                    }
                                     Text(
-                                        text = formatInlineMarkdown(seg.text, palette.accentCyan),
+                                        text = formattedText,
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = palette.textPrimary
                                     )

@@ -4,6 +4,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,6 +65,7 @@ import com.example.ui.theme.LocalJarvisPalette
 import com.example.viewmodel.ModelManagerUiState
 import com.example.voice.FemaleVoiceUiState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsCenterScreen(
     prefs: JarvisUserPreferences,
@@ -75,8 +78,10 @@ fun SettingsCenterScreen(
     onSetAccentPreset: (AccentPreset) -> Unit,
     onSetAnimationQuality: (AnimationQuality) -> Unit,
     onSetCompactChat: (Boolean) -> Unit,
+    onSetLiteMode: (Boolean) -> Unit = {},
     onSetPersonality: (AssistantPersonality) -> Unit,
     onSetVoiceResponses: (Boolean) -> Unit,
+    onSetAiNaturalVoice: (Boolean, String) -> Unit = { _, _ -> },
     onUpdateVoice: (AssistantLanguage, String, Float, Float, Float, String) -> Unit,
     onPreviewVoice: () -> Unit,
     onRefreshVoices: () -> Unit,
@@ -191,6 +196,26 @@ fun SettingsCenterScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Lite Mode (Low-End Devices)", color = palette.textPrimary)
+                                Text(
+                                    text = "Lightweight orb & fast touch response",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = prefs.liteModeEnabled,
+                                onCheckedChange = onSetLiteMode,
+                                modifier = Modifier.testTag("settings_lite_mode_switch")
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text("Compact Chat Density", color = palette.textPrimary)
                             Switch(checked = prefs.compactChatMode, onCheckedChange = onSetCompactChat)
                         }
@@ -198,8 +223,8 @@ fun SettingsCenterScreen(
                 }
             }
 
-            // 2. Female Voice & Language
-            if (matches("voice", "female", "tts", "bengali", "hindi", "english", "language", "pitch", "speed", "volume", "personality")) {
+            // 2. AI Natural Voice & Language
+            if (matches("voice", "natural", "ai", "persona", "aoede", "kore", "female", "tts", "bengali", "hindi", "english", "language", "pitch", "speed", "volume", "personality")) {
                 item {
                     V3SurfaceCard {
                         Row(
@@ -209,9 +234,48 @@ fun SettingsCenterScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = palette.accent)
-                                Text("Female AI Voice & Speech", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                Text("AI Natural Voice & Speech", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                             }
                             Switch(checked = prefs.voiceResponsesEnabled, onCheckedChange = onSetVoiceResponses)
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Gemini AI Natural Voice", color = palette.textPrimary)
+                                Text(
+                                    text = "Human-like neural voice via your Gemini API key (offline device TTS fallback)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = prefs.aiNaturalVoiceEnabled,
+                                onCheckedChange = { onSetAiNaturalVoice(it, prefs.geminiVoicePersona) },
+                                modifier = Modifier.testTag("settings_ai_natural_voice_switch")
+                            )
+                        }
+
+                        if (prefs.aiNaturalVoiceEnabled) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("AI Natural Voice Persona", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                com.example.voice.GeminiVoicePersona.entries.forEach { persona ->
+                                    FilterChip(
+                                        selected = prefs.geminiVoicePersona.equals(persona.voiceName, ignoreCase = true),
+                                        onClick = { onSetAiNaturalVoice(true, persona.voiceName) },
+                                        label = { Text(persona.label) },
+                                        modifier = Modifier.testTag("voice_persona_${persona.voiceName}")
+                                    )
+                                }
+                            }
                         }
 
                         if (!voiceState.voiceAvailabilityWarning.isNullOrBlank()) {

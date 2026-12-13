@@ -1,5 +1,8 @@
 package com.example.ui
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +38,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -262,6 +266,10 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                     NavHost(
                         navController = navController,
                         startDestination = ROUTE_HOME,
+                        enterTransition = { fadeIn(animationSpec = tween(110)) },
+                        exitTransition = { fadeOut(animationSpec = tween(85)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(110)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(85)) },
                         modifier = Modifier.fillMaxSize()
                     ) {
                         composable(ROUTE_HOME) {
@@ -391,9 +399,11 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onSetThemeMode = { viewModel.setThemeMode(it) },
                                 onSetAccentPreset = { viewModel.setAccentPreset(it) },
                                 onSetAnimationQuality = { viewModel.setAnimationQuality(it) },
+                                onSetLiteMode = { viewModel.setLiteModeEnabled(it) },
                                 onSetCompactChat = { viewModel.setCompactChatMode(it) },
                                 onSetPersonality = { viewModel.setPersonality(it) },
                                 onSetVoiceResponses = { viewModel.setVoiceResponsesEnabled(it) },
+                                onSetAiNaturalVoice = { enabled, persona -> viewModel.setAiNaturalVoice(enabled, persona) },
                                 onUpdateVoice = { lang, name, pitch, speed, vol, url ->
                                     viewModel.updateVoiceSettings(lang, name, pitch, speed, vol, url)
                                 },
@@ -439,6 +449,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onSetTimeoutAndRetries = { sec, retries -> viewModel.setTimeoutAndRetries(sec, retries) },
                                 onSetTemperatureAndTokens = { t, max -> viewModel.setTemperatureAndMaxTokens(t, max) },
                                 onSetMasterPrompt = { viewModel.setMasterPrompt(it) },
+                                onQuickSaveGeminiKey = { viewModel.modelManager.saveQuickGeminiKey(it) },
                                 onBack = { navController.popBackStack() }
                             )
                         }
@@ -488,6 +499,14 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                         }
 
                         composable(ROUTE_DEVICE) {
+                            LaunchedEffect(Unit) {
+                                if (deviceState.installedApps.isEmpty() && !deviceState.isLoadingApps) {
+                                    viewModel.loadInstalledApps()
+                                }
+                                if (deviceState.contacts.isEmpty()) {
+                                    viewModel.loadContacts()
+                                }
+                            }
                             DeviceAssistantScreen(
                                 deviceState = deviceState,
                                 notifications = notifications,
@@ -521,6 +540,11 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     }
 
     if (showGlobalSearch) {
+        LaunchedEffect(Unit) {
+            if (deviceState.installedApps.isEmpty() && !deviceState.isLoadingApps) {
+                viewModel.loadInstalledApps()
+            }
+        }
         GlobalSearchSheet(
             sessions = sessions,
             installedApps = deviceState.installedApps,

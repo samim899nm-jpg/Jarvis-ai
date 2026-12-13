@@ -73,6 +73,21 @@ class ModelManagerController(
         )
     }
 
+    fun saveQuickGeminiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isBlank()) return
+        val detected = AiProviderType.detectFromApiKey(clean) ?: AiProviderType.GEMINI_DIRECT
+        val existing = _state.value.credentials.firstOrNull {
+            it.apiKey == clean || (it.providerType == detected && _state.value.credentials.size == 1)
+        }
+        addOrUpdateCredential(
+            label = existing?.label ?: if (detected == AiProviderType.GEMINI_DIRECT) "Gemini API Key" else "${detected.label} Key",
+            providerType = detected,
+            apiKey = clean,
+            existingId = existing?.id
+        )
+    }
+
     fun addOrUpdateCredential(
         label: String,
         providerType: AiProviderType,
@@ -98,13 +113,21 @@ class ModelManagerController(
             _state.value = _state.value.copy(credentials = updated)
             prefsRepo.setActiveCredentialId(entry.id)
             prefsRepo.setAiProviderMode(AiProviderMode.CUSTOM_KEYS_ONLY)
-            // Auto-select a matching model if active model belongs to another provider
+            // Ensure built-in models for this provider are active without any manual model setup
             val models = currentPrefs().aiModels
             val curModel = models.firstOrNull { it.id == currentPrefs().activeModelId }
-            if (curModel?.providerType != resolvedProvider) {
-                models.firstOrNull { it.providerType == resolvedProvider && it.enabled }?.let {
-                    prefsRepo.setActiveModelId(it.id)
+            if (curModel == null || !curModel.enabled || curModel.providerType != resolvedProvider) {
+                val targetModel = models.firstOrNull { it.providerType == resolvedProvider && it.enabled }
+                    ?: models.firstOrNull { it.providerType == resolvedProvider }
+                if (targetModel != null) {
+                    if (!targetModel.enabled) {
+                        prefsRepo.saveAiModels(models.map { if (it.id == targetModel.id) it.copy(enabled = true) else it })
+                    }
+                    prefsRepo.setActiveModelId(targetModel.id)
                 }
+            }
+            if (resolvedProvider == AiProviderType.GEMINI_DIRECT) {
+                prefsRepo.setFallbackModelIds(listOf("gemini_2_5_pro", "gemini_2_5_flash_lite", "gemini_2_0_flash"))
             }
             testCredential(entry)
         }

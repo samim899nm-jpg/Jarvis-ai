@@ -150,49 +150,38 @@ fun OnboardingScreen(
             }
 
             V3SurfaceCard(elevated = true, accentBorder = apiKey.isNotBlank()) {
+                val detectedLabel = AiProviderType.detectFromApiKey(apiKey)?.label ?: "Google Gemini API"
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Key, contentDescription = null, tint = palette.accent)
-                    Text("Instant API Key Setup", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                    Text("Gemini API Key (Only This Needed)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Paste a Gemini, OpenRouter, or OpenAI API key to run every AI feature right away — nothing else required.",
+                    text = "Paste your latest Gemini API key (AIza...). Latest Gemini 2.5 models work automatically across Chat, Voice, Code, Vision & Web — no model setup needed.",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(AiProviderType.GEMINI_DIRECT, AiProviderType.OPENROUTER, AiProviderType.CUSTOM_OPENAI).forEach { p ->
-                        FilterChip(
-                            selected = selectedProvider == p,
-                            onClick = { selectedProvider = p },
-                            label = {
-                                Text(
-                                    when (p) {
-                                        AiProviderType.GEMINI_DIRECT -> "Gemini"
-                                        AiProviderType.OPENROUTER -> "OpenRouter"
-                                        else -> "Custom"
-                                    }
-                                )
-                            }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { raw ->
                         apiKey = raw
-                        AiProviderType.detectFromApiKey(raw)?.let { detected ->
-                            selectedProvider = detected
-                        }
+                        selectedProvider = AiProviderType.detectFromApiKey(raw) ?: AiProviderType.GEMINI_DIRECT
                     },
-                    label = { Text("API Key (optional now, editable anytime)") },
-                    placeholder = { Text("AIza... or sk-or-...") },
+                    label = { Text("Paste Gemini API Key") },
+                    placeholder = { Text("AIzaSy...") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("onboarding_api_key_input"),
                     shape = RoundedCornerShape(14.dp)
                 )
+                if (apiKey.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Auto-detected: $detectedLabel • Ready",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent
+                    )
+                }
             }
 
             Button(

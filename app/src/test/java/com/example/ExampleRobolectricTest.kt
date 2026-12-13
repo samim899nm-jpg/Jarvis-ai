@@ -348,4 +348,147 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("theme_mode_light").performClick()
         assertEquals(ThemeMode.LIGHT, chosenMode)
     }
+
+    @Test
+    fun modelManager_quickGeminiKeySave_triggersCallback() {
+        var quickSavedKey = ""
+
+        composeRule.setContent {
+            JarvisV3Theme(ThemeMode.DARK, AccentPreset.EMERALD) {
+                ModelManagerScreen(
+                    prefs = JarvisUserPreferences(),
+                    modelState = ModelManagerUiState(),
+                    onRunHealthCheck = {},
+                    onTestAllCredentials = {},
+                    onTestCredential = {},
+                    onSaveCredential = { _, _, _, _, _ -> },
+                    onToggleCredentialEnabled = {},
+                    onDeleteCredential = {},
+                    onSelectCredential = {},
+                    onSelectModel = {},
+                    onToggleModelEnabled = {},
+                    onToggleFallbackModel = {},
+                    onSaveCustomModel = { _, _, _, _, _, _, _ -> },
+                    onDeleteModel = {},
+                    onSetProviderMode = {},
+                    onSetSpeedMode = {},
+                    onSetTimeoutAndRetries = { _, _ -> },
+                    onSetTemperatureAndTokens = { _, _ -> },
+                    onSetMasterPrompt = {},
+                    onQuickSaveGeminiKey = { quickSavedKey = it },
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("quick_gemini_key_input")
+            .performScrollTo()
+            .performTextReplacement("  AIzaSyQuickOneTapKey98765  ")
+        composeRule.onNodeWithTag("quick_gemini_key_save_btn")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("AIzaSyQuickOneTapKey98765", quickSavedKey)
+    }
+
+    @Test
+    fun settingsScreen_togglesLiteMode() {
+        var toggledLiteMode: Boolean? = null
+
+        composeRule.setContent {
+            JarvisV3Theme(ThemeMode.DARK, AccentPreset.EMERALD) {
+                SettingsCenterScreen(
+                    prefs = JarvisUserPreferences(liteModeEnabled = true),
+                    voiceState = FemaleVoiceUiState(),
+                    modelState = ModelManagerUiState(),
+                    isFloatingActive = false,
+                    accessibilityEnabled = false,
+                    onSetUserName = {},
+                    onSetThemeMode = {},
+                    onSetAccentPreset = {},
+                    onSetAnimationQuality = {},
+                    onSetCompactChat = {},
+                    onSetLiteMode = { toggledLiteMode = it },
+                    onSetPersonality = {},
+                    onSetVoiceResponses = {},
+                    onUpdateVoice = { _, _, _, _, _, _ -> },
+                    onPreviewVoice = {},
+                    onRefreshVoices = {},
+                    onInstallVoiceData = {},
+                    onOpenTtsSettings = {},
+                    onOpenModelManager = {},
+                    onOpenDeviceAssistant = {},
+                    onToggleFloatingOrb = {},
+                    onSetConfirmActions = {},
+                    onSetSaveHistory = {},
+                    onSetStrictPrivacy = {},
+                    onExportMemory = {},
+                    onClearChats = {},
+                    onClearActionLogs = {},
+                    onResetAll = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("settings_lite_mode_switch")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(false, toggledLiteMode)
+    }
+
+    @Test
+    fun settingsScreen_selectsAiNaturalVoicePersona() {
+        var enabledResult: Boolean? = null
+        var personaResult = ""
+
+        composeRule.setContent {
+            JarvisV3Theme(ThemeMode.DARK, AccentPreset.EMERALD) {
+                SettingsCenterScreen(
+                    prefs = JarvisUserPreferences(aiNaturalVoiceEnabled = true, geminiVoicePersona = "Aoede"),
+                    voiceState = FemaleVoiceUiState(),
+                    modelState = ModelManagerUiState(),
+                    isFloatingActive = false,
+                    accessibilityEnabled = false,
+                    onSetUserName = {},
+                    onSetThemeMode = {},
+                    onSetAccentPreset = {},
+                    onSetAnimationQuality = {},
+                    onSetCompactChat = {},
+                    onSetLiteMode = {},
+                    onSetPersonality = {},
+                    onSetVoiceResponses = {},
+                    onSetAiNaturalVoice = { enabled, persona ->
+                        enabledResult = enabled
+                        personaResult = persona
+                    },
+                    onUpdateVoice = { _, _, _, _, _, _ -> },
+                    onPreviewVoice = {},
+                    onRefreshVoices = {},
+                    onInstallVoiceData = {},
+                    onOpenTtsSettings = {},
+                    onOpenModelManager = {},
+                    onOpenDeviceAssistant = {},
+                    onToggleFloatingOrb = {},
+                    onSetConfirmActions = {},
+                    onSetSaveHistory = {},
+                    onSetStrictPrivacy = {},
+                    onExportMemory = {},
+                    onClearChats = {},
+                    onClearActionLogs = {},
+                    onResetAll = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("voice_persona_Kore")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(true, enabledResult)
+        assertEquals("Kore", personaResult)
+    }
 }

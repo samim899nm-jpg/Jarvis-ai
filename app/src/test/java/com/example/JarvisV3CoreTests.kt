@@ -198,4 +198,63 @@ class JarvisV3CoreTests {
         val rms = VoiceCatalogAdvisor.computeNormalizedPcmRms(loud, loud.size, 16)
         assertTrue("Expected high RMS, got $rms", rms > 0.7f && rms <= 1.0f)
     }
+
+    @Test
+    fun geminiLatestModels_andApiKeyOnlyQueue_workWithoutModelSetup() {
+        assertEquals("gemini-2.5-flash", com.example.ai.DIRECT_REST_MODELS.first())
+        assertTrue(com.example.ai.DIRECT_REST_MODELS.contains("gemini-2.5-pro"))
+        assertTrue(com.example.ai.DIRECT_REST_MODELS.contains("gemini-2.5-flash-lite"))
+        assertTrue(com.example.ai.DIRECT_REST_MODELS.contains("gemini-2.0-flash"))
+
+        val repo = GeminiAiRepository()
+        val disabledFirebase = AiModelCatalog.builtInModels
+            .first { it.providerType == AiProviderType.FIREBASE_AI }
+            .copy(enabled = false)
+        val geminiKeyOnly = listOf(
+            StoredApiCredential("g1", "Gemini Key", AiProviderType.GEMINI_DIRECT, "AIzaSyAutoRouteKey123456", enabled = true)
+        )
+
+        val queue = repo.buildExecutionQueue(
+            AiRoutingRequestConfig(
+                activeModel = disabledFirebase,
+                fallbackModels = emptyList(),
+                credentials = geminiKeyOnly,
+                providerMode = AiProviderMode.CUSTOM_KEYS_ONLY
+            )
+        )
+        assertTrue(queue.isNotEmpty())
+        assertTrue(queue.all { it.providerType == AiProviderType.GEMINI_DIRECT })
+        assertTrue(queue.any { it.modelSlug == "gemini-2.5-flash" })
+        assertTrue(queue.any { it.modelSlug == "gemini-2.5-pro" })
+    }
+
+    @Test
+    fun userPreferences_defaultsToLiteModeAndLowMotion() {
+        val defaults = com.example.data.local.JarvisUserPreferences()
+        assertTrue(defaults.liteModeEnabled)
+        assertTrue(defaults.aiNaturalVoiceEnabled)
+        assertEquals("Aoede", defaults.geminiVoicePersona)
+        assertEquals(AnimationQuality.LOW, defaults.animationQuality)
+        assertTrue(defaults.fallbackModelIds.contains("gemini_2_5_pro"))
+    }
+
+    @Test
+    fun geminiNaturalVoice_parsesPcmRateChunksSpeechAndRanksNeuralVoicesFirst() {
+        assertEquals(24000, com.example.voice.GeminiNaturalTtsClient.parseSampleRateFromMime("audio/L16;codec=pcm;rate=24000"))
+        assertEquals(16000, com.example.voice.GeminiNaturalTtsClient.parseSampleRateFromMime("audio/pcm;rate=16000"))
+        assertEquals(com.example.voice.GeminiVoicePersona.AOEDE, com.example.voice.GeminiVoicePersona.fromName("unknown"))
+        assertEquals(com.example.voice.GeminiVoicePersona.KORE, com.example.voice.GeminiVoicePersona.fromName("kore"))
+
+        val longReply = "First sentence is here. Second sentence explains more details! Third sentence finishes cleanly."
+        val chunks = SpeechCleaner.splitNaturalChunks(longReply, maxChunkChars = 55)
+        assertTrue(chunks.size >= 2)
+        assertTrue(chunks.all { it.length <= 55 })
+
+        val voices = listOf(
+            VoiceOptionItem("en-us-x-sfg-local", "English Local", "en-US", isFemaleHeuristic = true, requiresNetwork = false, qualityScore = 200),
+            VoiceOptionItem("en-us-x-sfg-network", "English Neural", "en-US", isFemaleHeuristic = true, requiresNetwork = true, qualityScore = 500)
+        )
+        val best = VoiceCatalogAdvisor.resolveBestFemaleVoice(voices, AssistantLanguage.ENGLISH, "")
+        assertEquals("en-us-x-sfg-network", best.selectedVoiceName)
+    }
 }

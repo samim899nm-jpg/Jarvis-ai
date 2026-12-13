@@ -150,10 +150,20 @@ fun VoiceAssistantScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                V3StatusPill(
-                    label = if (networkConnected) prefs.language.label else "Offline Mode",
-                    color = if (networkConnected) palette.accent else palette.warning
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    V3StatusPill(
+                        label = if (networkConnected) prefs.language.label else "Offline Mode",
+                        color = if (networkConnected) palette.accent else palette.warning
+                    )
+                    if (hasConfiguredApiKey && prefs.aiNaturalVoiceEnabled && networkConnected) {
+                        V3StatusPill(
+                            label = "AI Voice • ${prefs.geminiVoicePersona}",
+                            color = palette.accentCyan,
+                            modifier = Modifier.testTag("voice_ai_natural_pill"),
+                            onClick = onOpenVoiceSettings
+                        )
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     V3StatusPill(
                         label = if (voiceState.continuousMode) "Hands-Free On" else "Hands-Free",
@@ -184,7 +194,7 @@ fun VoiceAssistantScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Add your Gemini or OpenRouter API key for AI replies",
+                            text = "Paste your Gemini API key for instant AI voice replies",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.warning,
                             modifier = Modifier.weight(1f)

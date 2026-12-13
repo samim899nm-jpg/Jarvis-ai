@@ -35,6 +35,7 @@ private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v
 
 val DIRECT_REST_MODELS = listOf(
     "gemini-2.5-flash",
+    "gemini-2.5-pro",
     "gemini-2.5-flash-lite",
     "gemini-2.0-flash"
 )
@@ -267,7 +268,7 @@ class DirectGeminiRestClient {
                         sawInvalid = true
                         break
                     }
-                    if (res.isModelNotFound) continue
+                    if (res.isModelNotFound || res.code >= 500 || res.code == 0) continue
                 }
             }
         }

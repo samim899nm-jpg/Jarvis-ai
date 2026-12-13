@@ -138,6 +138,16 @@ object AiModelCatalog {
             isBuiltIn = true
         ),
         AiModelProfile(
+            id = "gemini_2_5_pro",
+            displayName = "Gemini 2.5 Pro",
+            modelSlug = "gemini-2.5-pro",
+            providerType = AiProviderType.GEMINI_DIRECT,
+            supportsVision = true,
+            supportsStreaming = true,
+            contextWindow = 1_048_576,
+            isBuiltIn = true
+        ),
+        AiModelProfile(
             id = "gemini_2_5_flash_lite",
             displayName = "Gemini 2.5 Flash-Lite",
             modelSlug = "gemini-2.5-flash-lite",
@@ -244,7 +254,15 @@ object AiModelCatalog {
                     )
                 }
             }
-            if (parsed.isEmpty()) builtInModels else parsed
+            if (parsed.isEmpty()) {
+                builtInModels
+            } else {
+                val existingIds = parsed.map { it.id }.toSet()
+                val missingGemini = builtInModels.filter {
+                    it.providerType == AiProviderType.GEMINI_DIRECT && it.id !in existingIds
+                }
+                parsed + missingGemini
+            }
         }.getOrDefault(builtInModels)
     }
 
