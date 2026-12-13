@@ -1,17 +1,14 @@
 package com.example
 
-import com.example.ai.AiModelCatalog
-import com.example.ai.AiModelProfile
-import com.example.ai.AiProviderMode
 import com.example.ai.AiProviderType
-import com.example.ai.AiRoutingRequestConfig
+import com.example.ai.ChatTurn
+import com.example.ai.DEFAULT_GEMINI_TIMEOUT_MS
 import com.example.ai.DirectGeminiRestClient
-import com.example.ai.GeminiAiRepository
 import com.example.ai.SpeechCleaner
 import com.example.ai.SpeedMode
-import com.example.ai.StoredApiCredential
 import com.example.coding.CodingStudioEngine
 import com.example.coding.StudioLanguage
+import com.example.data.local.JarvisUserPreferences
 import com.example.model.AccentPreset
 import com.example.model.AiOrbState
 import com.example.model.AnimationQuality
@@ -20,6 +17,8 @@ import com.example.model.AssistantPersonality
 import com.example.model.JarvisToolId
 import com.example.model.ThemeMode
 import com.example.security.SecureCredentialStore
+import com.example.voice.GeminiNaturalTtsClient
+import com.example.voice.GeminiVoicePersona
 import com.example.voice.VoiceCatalogAdvisor
 import com.example.voice.VoiceOptionItem
 import org.junit.Assert.assertEquals
@@ -92,69 +91,23 @@ class JarvisV3CoreTests {
     }
 
     @Test
-    fun multiKeyRotation_wrapsAroundAndMasksSafely() {
-        val client = DirectGeminiRestClient()
-        assertEquals(listOf(1, 2, 0), client.buildKeyRotationOrder(totalKeys = 3, startIndex = 1))
-        assertEquals(listOf(1, 0), client.buildKeyRotationOrder(totalKeys = 2, startIndex = 99))
-        assertTrue(client.buildKeyRotationOrder(totalKeys = 0, startIndex = 0).isEmpty())
+    fun apiKeyValidationMaskingAndHistoryTrimming_workSafely() {
+        assertTrue(AiProviderType.isLikelyGeminiApiKey("  AIzaSyValidKeyValue1234567890  "))
+        assertTrue(AiProviderType.isLikelyGeminiApiKey("AQ.Ab8ValidGeminiKeyValue999"))
+        assertFalse(AiProviderType.isLikelyGeminiApiKey("short"))
+        assertFalse(AiProviderType.isLikelyGeminiApiKey("AIza invalid spaces"))
 
         assertEquals("AIzaSy...WXYZ", DirectGeminiRestClient.maskApiKey("AIzaSy1234567890ABCDEFWXYZ"))
+        assertEquals("AQ.Ab8...eymA", SecureCredentialStore.maskSecret("AQ.Ab8SomeMiddleCharactersHereeymA"))
         assertEquals("****", DirectGeminiRestClient.maskApiKey("short"))
-        assertEquals("****", SecureCredentialStore.maskSecret("tiny"))
-        assertEquals(AiProviderMode.CUSTOM_KEYS_ONLY, AiProviderMode.fromId("custom"))
-    }
 
-    @Test
-    fun aiRepository_routesActiveFallbacksAndCredentialsCorrectly() {
-        val repo = GeminiAiRepository()
-        val active = AiModelCatalog.builtInModels.first { it.providerType == AiProviderType.OPENROUTER }
-        val fallbackDirect = AiModelCatalog.builtInModels.first { it.providerType == AiProviderType.GEMINI_DIRECT }
-        val disabledFallback = fallbackDirect.copy(id = "disabled_one", enabled = false)
-
-        val autoQueue = repo.buildExecutionQueue(
-            AiRoutingRequestConfig(
-                activeModel = active,
-                fallbackModels = listOf(fallbackDirect, disabledFallback),
-                providerMode = AiProviderMode.AUTO
-            )
-        )
-        assertEquals(active.id, autoQueue.first().id)
-        assertTrue(autoQueue.any { it.id == fallbackDirect.id })
-        assertFalse(autoQueue.any { it.id == "disabled_one" })
-        assertTrue(autoQueue.any { it.providerType == AiProviderType.FIREBASE_AI })
-
-        val customOnlyQueue = repo.buildExecutionQueue(
-            AiRoutingRequestConfig(
-                activeModel = active,
-                fallbackModels = listOf(fallbackDirect),
-                providerMode = AiProviderMode.CUSTOM_KEYS_ONLY
-            )
-        )
-        assertFalse(customOnlyQueue.any { it.providerType == AiProviderType.FIREBASE_AI })
-
-        assertEquals(AiProviderType.GEMINI_DIRECT, AiProviderType.detectFromApiKey("AIzaSyDummyTest12345"))
-        assertEquals(AiProviderType.OPENROUTER, AiProviderType.detectFromApiKey("sk-or-v1-test123"))
-        assertEquals(AiProviderType.CUSTOM_OPENAI, AiProviderType.detectFromApiKey("sk-proj-test123"))
-        assertNull(AiProviderType.detectFromApiKey("unknown_format"))
-
-        val creds = listOf(
-            StoredApiCredential("c1", "Key 1", AiProviderType.OPENROUTER, "sk-1", enabled = true),
-            StoredApiCredential("c2", "Key 2", AiProviderType.OPENROUTER, "sk-2", enabled = true),
-            StoredApiCredential("c3", "Disabled", AiProviderType.OPENROUTER, "sk-3", enabled = false)
-        )
-        val ordered = repo.orderedCredentialsForProvider(creds, AiProviderType.OPENROUTER, "c2")
-        assertEquals(listOf("c2", "c1"), ordered.map { it.id })
-
-        // Even if activeModel is GEMINI_DIRECT, providing only an OpenRouter key routes cleanly to OpenRouter models
-        val autoMatchedQueue = repo.buildExecutionQueue(
-            AiRoutingRequestConfig(
-                activeModel = fallbackDirect,
-                credentials = creds,
-                providerMode = AiProviderMode.CUSTOM_KEYS_ONLY
-            )
-        )
-        assertTrue(autoMatchedQueue.isNotEmpty())
-        assertTrue(autoMatchedQueue.all { it.providerType == AiProviderType.OPENROUTER })
+        val oversizedHistory = (1..30).map { idx ->
+            ChatTurn(if (idx % 2 == 0) "assistant" else "user", "Turn #$idx " + "x".repeat(2500))
+        }
+        val trimmed = DirectGeminiRestClient.trimHistorySafely(oversizedHistory)
+        assertTrue(trimmed.size <= 14)
+        assertTrue(trimmed.sumOf { it.content.length } <= 24_000)
+        assertTrue(trimmed.last().content.startsWith("Turn #30"))
     }
 
     @Test
@@ -166,13 +119,11 @@ class JarvisV3CoreTests {
             VoiceOptionItem("hi-in-x-hid-local", "Hindi Male", "hi-IN", isFemaleHeuristic = false, requiresNetwork = false)
         )
 
-        // Bengali has female voice -> selects it cleanly with no warning
         val bnAdvice = VoiceCatalogAdvisor.resolveBestFemaleVoice(voices, AssistantLanguage.BENGALI, "")
         assertEquals("bn-bd-x-ban-local", bnAdvice.selectedVoiceName)
         assertNull(bnAdvice.warningMessage)
         assertFalse(bnAdvice.missingFemaleForLanguage)
 
-        // Hindi only has a male voice -> refuses silent switch to male, falls back to English female & emits warning
         val hiAdvice = VoiceCatalogAdvisor.resolveBestFemaleVoice(voices, AssistantLanguage.HINDI, "")
         assertEquals("en-us-x-sfg-local", hiAdvice.selectedVoiceName)
         assertNotNull(hiAdvice.warningMessage)
@@ -186,7 +137,6 @@ class JarvisV3CoreTests {
         val silent = ByteArray(64)
         assertEquals(0f, VoiceCatalogAdvisor.computeNormalizedPcmRms(silent, silent.size, 16), 0.0001f)
 
-        // Full-scale 16-bit square wave (+/- 16000 little-endian)
         val loud = ByteArray(64)
         var i = 0
         while (i + 1 < loud.size) {
@@ -200,50 +150,23 @@ class JarvisV3CoreTests {
     }
 
     @Test
-    fun geminiLatestModels_andApiKeyOnlyQueue_workWithoutModelSetup() {
-        assertEquals("gemini-2.5-flash", com.example.ai.DIRECT_REST_MODELS.first())
-        assertTrue(com.example.ai.DIRECT_REST_MODELS.contains("gemini-2.5-pro"))
-        assertTrue(com.example.ai.DIRECT_REST_MODELS.contains("gemini-2.5-flash-lite"))
-        assertTrue(com.example.ai.DIRECT_REST_MODELS.contains("gemini-2.0-flash"))
-
-        val repo = GeminiAiRepository()
-        val disabledFirebase = AiModelCatalog.builtInModels
-            .first { it.providerType == AiProviderType.FIREBASE_AI }
-            .copy(enabled = false)
-        val geminiKeyOnly = listOf(
-            StoredApiCredential("g1", "Gemini Key", AiProviderType.GEMINI_DIRECT, "AIzaSyAutoRouteKey123456", enabled = true)
-        )
-
-        val queue = repo.buildExecutionQueue(
-            AiRoutingRequestConfig(
-                activeModel = disabledFirebase,
-                fallbackModels = emptyList(),
-                credentials = geminiKeyOnly,
-                providerMode = AiProviderMode.CUSTOM_KEYS_ONLY
-            )
-        )
-        assertTrue(queue.isNotEmpty())
-        assertTrue(queue.all { it.providerType == AiProviderType.GEMINI_DIRECT })
-        assertTrue(queue.any { it.modelSlug == "gemini-2.5-flash" })
-        assertTrue(queue.any { it.modelSlug == "gemini-2.5-pro" })
-    }
-
-    @Test
-    fun userPreferences_defaultsToLiteModeAndLowMotion() {
-        val defaults = com.example.data.local.JarvisUserPreferences()
+    fun userPreferences_defaultsToLiteMode60sTimeoutAndNaturalVoice() {
+        val defaults = JarvisUserPreferences()
         assertTrue(defaults.liteModeEnabled)
         assertTrue(defaults.aiNaturalVoiceEnabled)
         assertEquals("Aoede", defaults.geminiVoicePersona)
         assertEquals(AnimationQuality.LOW, defaults.animationQuality)
-        assertTrue(defaults.fallbackModelIds.contains("gemini_2_5_pro"))
+        assertEquals(60, defaults.requestTimeoutSeconds)
+        assertEquals(60_000, DEFAULT_GEMINI_TIMEOUT_MS)
+        assertEquals("", defaults.activeDiscoveredModelName)
     }
 
     @Test
     fun geminiNaturalVoice_parsesPcmRateChunksSpeechAndRanksNeuralVoicesFirst() {
-        assertEquals(24000, com.example.voice.GeminiNaturalTtsClient.parseSampleRateFromMime("audio/L16;codec=pcm;rate=24000"))
-        assertEquals(16000, com.example.voice.GeminiNaturalTtsClient.parseSampleRateFromMime("audio/pcm;rate=16000"))
-        assertEquals(com.example.voice.GeminiVoicePersona.AOEDE, com.example.voice.GeminiVoicePersona.fromName("unknown"))
-        assertEquals(com.example.voice.GeminiVoicePersona.KORE, com.example.voice.GeminiVoicePersona.fromName("kore"))
+        assertEquals(24000, GeminiNaturalTtsClient.parseSampleRateFromMime("audio/L16;codec=pcm;rate=24000"))
+        assertEquals(16000, GeminiNaturalTtsClient.parseSampleRateFromMime("audio/pcm;rate=16000"))
+        assertEquals(GeminiVoicePersona.AOEDE, GeminiVoicePersona.fromName("unknown"))
+        assertEquals(GeminiVoicePersona.KORE, GeminiVoicePersona.fromName("kore"))
 
         val longReply = "First sentence is here. Second sentence explains more details! Third sentence finishes cleanly."
         val chunks = SpeechCleaner.splitNaturalChunks(longReply, maxChunkChars = 55)

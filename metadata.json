@@ -1,6 +1,6 @@
 {
   "name": "Jarvis",
-  "description": "JARVIS AI V3.0 voice-first personal AI assistant, multi-provider Gemini & OpenRouter workspace, and Android device controller",
+  "description": "Jarvis AI assistant powered exclusively by your Google Gemini API key with automatic newest free model discovery, voice mode, reminders, and Android device control",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

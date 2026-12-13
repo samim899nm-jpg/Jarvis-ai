@@ -5,9 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import com.example.ai.ActionAllowlistValidator
-import com.example.ai.AiModelCatalog
-import com.example.ai.AiProviderMode
-import com.example.ai.AiRoutingRequestConfig
 import com.example.ai.GeminiAiRepository
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
@@ -18,10 +15,6 @@ import com.example.model.AssistantLanguage
 import com.example.model.StructuredAction
 import com.example.services.JarvisAccessibilityService
 import com.example.services.JarvisTaskNotifier
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 data class BackgroundExecutionReport(
     val title: String,
@@ -37,7 +30,7 @@ data class BackgroundExecutionReport(
  */
 class JarvisBackgroundCoordinator(
     private val context: Context,
-    private val geminiRepo: GeminiAiRepository = GeminiAiRepository()
+    private val geminiRepo: GeminiAiRepository = GeminiAiRepository(context)
 ) {
     private val telemetryProvider = DeviceTelemetryProvider(context)
     private val controller = AndroidDeviceController(context, telemetryProvider)
@@ -49,23 +42,19 @@ class JarvisBackgroundCoordinator(
         language: AssistantLanguage = AssistantLanguage.AUTO,
         includeScreenContext: Boolean = true,
         imageBitmap: Bitmap? = null,
-        postNotification: Boolean = true
+        postNotification: Boolean = false
     ): BackgroundExecutionReport {
         val trimmed = rawCommand.trim()
         val safety = ActionAllowlistValidator.validateRawInputSafety(
             trimmed.ifBlank { "Analyze screen" }
         )
         if (!safety.isAllowed) {
-            val report = BackgroundExecutionReport(
+            return BackgroundExecutionReport(
                 title = "Blocked by Safety Allowlist",
                 detail = safety.reason ?: "Unsupported command.",
                 spokenReply = safety.reason ?: "That command is blocked.",
                 isError = true
             )
-            if (postNotification) {
-                JarvisTaskNotifier.notifyAction(context, report.title, report.detail, isError = true)
-            }
-            return report
         }
 
         if (trimmed.isNotBlank() && imageBitmap == null && !looksLikeScreenOrCodingPrompt(trimmed)) {
@@ -73,16 +62,12 @@ class JarvisBackgroundCoordinator(
             val action = local.action
             if (local.isAllowed && action != null && !action.requiresConfirmation) {
                 val out = controller.executeAction(action)
-                val report = BackgroundExecutionReport(
+                return BackgroundExecutionReport(
                     title = out.title,
                     detail = out.detail,
                     spokenReply = SpeechCleaner.forSpeech(out.spokenResponse),
                     isError = false
                 )
-                if (postNotification) {
-                    JarvisTaskNotifier.notifyAction(context, report.title, report.detail)
-                }
-                return report
             }
         }
 
@@ -92,41 +77,23 @@ class JarvisBackgroundCoordinator(
             null
         }
 
-        val prefs = runCatching { prefsRepo.preferences.first() }.getOrNull()
-        val creds = runCatching { prefsRepo.getEncryptedCredentials() }.getOrDefault(emptyList())
-        val models = prefs?.aiModels ?: AiModelCatalog.builtInModels
-        val activeModel = models.firstOrNull { it.id == prefs?.activeModelId } ?: models.first()
-        val fallbacks = prefs?.fallbackModelIds.orEmpty().mapNotNull { id -> models.firstOrNull { it.id == id } }
-
-        val routingConfig = AiRoutingRequestConfig(
-            activeModel = activeModel,
-            fallbackModels = fallbacks,
-            credentials = creds,
-            activeCredentialId = prefs?.activeCredentialId.orEmpty(),
-            providerMode = prefs?.aiProviderMode ?: AiProviderMode.AUTO,
-            timeoutMs = (prefs?.requestTimeoutSeconds ?: 25) * 1000,
-            maxRetries = prefs?.maxRetries ?: 2,
-            onCredentialRotated = { newId ->
-                CoroutineScope(Dispatchers.IO).launch { prefsRepo.setActiveCredentialId(newId) }
-            }
-        )
-
+        val apiKey = runCatching { prefsRepo.getPrimaryGeminiKey() }.getOrNull().orEmpty()
         val plan = geminiRepo.planVisionOrTaskAction(
+            apiKey = apiKey,
             userCommand = trimmed.ifBlank { "Inspect screen, diagnose any error or code issue, and fix it cleanly." },
             screenContext = screen?.visibleText.orEmpty(),
             activePackage = screen?.activePackage.orEmpty(),
             imageBitmap = imageBitmap,
-            language = language,
-            routingConfig = routingConfig
+            language = language
         )
 
         val report = dispatchPlan(plan.actionType, plan.target, plan.codeOrText, plan.spokenReply)
         if (postNotification) {
-            JarvisTaskNotifier.notifyAction(
+            JarvisTaskNotifier.notifyBackgroundReply(
                 context = context,
+                sessionId = 0L,
                 title = report.title,
-                message = report.detail,
-                copyText = report.codeOutput.ifBlank { report.detail },
+                replyText = report.detail,
                 isError = report.isError
             )
         }

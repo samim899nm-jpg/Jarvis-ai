@@ -1,31 +1,42 @@
 package com.example.viewmodel
 
-import com.example.ai.AiModelCatalog
-import com.example.ai.AiModelProfile
-import com.example.ai.AiProviderMode
-import com.example.ai.AiProviderType
-import com.example.ai.AiRoutingRequestConfig
-import com.example.ai.ApiKeyTestResult
+import com.example.ai.AiErrorCategory
+import com.example.ai.DirectGeminiRestClient
+import com.example.ai.DiscoveredGeminiModel
 import com.example.ai.GeminiAiRepository
 import com.example.ai.StoredApiCredential
 import com.example.data.local.JarvisUserPreferences
 import com.example.data.local.UserPreferencesRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.UUID
+
+enum class KeyConnectionStatus {
+    NO_KEY,
+    CONNECTING,
+    CONNECTED,
+    ERROR
+}
 
 data class ModelManagerUiState(
     val credentials: List<StoredApiCredential> = emptyList(),
-    val testResults: Map<String, ApiKeyTestResult> = emptyMap(),
-    val isTestingHealth: Boolean = false,
-    val isTestingAllCredentials: Boolean = false,
+    val hasKey: Boolean = false,
+    val maskedKey: String = "",
+    val isValidating: Boolean = false,
+    val connectionStatus: KeyConnectionStatus = KeyConnectionStatus.NO_KEY,
+    val errorCategory: AiErrorCategory? = null,
+    val statusMessage: String = "Enter your Google Gemini API key to connect automatically.",
+    val activeModelDisplayName: String = "",
+    val discoveredChatModels: List<DiscoveredGeminiModel> = emptyList(),
+    val discoveredTtsModels: List<DiscoveredGeminiModel> = emptyList(),
     val healthOk: Boolean? = null,
-    val healthSummary: String = "Tap Run Health Check to verify live AI connection"
+    val healthSummary: String = "Add your Google Gemini API key to connect."
 )
 
 class ModelManagerController(
@@ -37,267 +48,215 @@ class ModelManagerController(
     private val _state = MutableStateFlow(ModelManagerUiState())
     val state: StateFlow<ModelManagerUiState> = _state.asStateFlow()
 
+    private var validationJob: Job? = null
+
     init {
-        scope.launch(Dispatchers.IO) {
-            val migrated = prefsRepo.migrateLegacyPlaintextKeysIfPresent()
-            _state.value = _state.value.copy(credentials = migrated)
-        }
-    }
-
-    fun reloadCredentials() {
-        scope.launch(Dispatchers.IO) {
-            val list = prefsRepo.getEncryptedCredentials()
-            _state.value = _state.value.copy(credentials = list)
-        }
-    }
-
-    fun buildRoutingConfig(prefs: JarvisUserPreferences = currentPrefs()): AiRoutingRequestConfig {
-        val models = prefs.aiModels.ifEmpty { AiModelCatalog.builtInModels }
-        val active = models.firstOrNull { it.id == prefs.activeModelId }
-            ?: models.firstOrNull { it.enabled }
-            ?: models.first()
-        val fallbacks = prefs.fallbackModelIds.mapNotNull { id ->
-            models.firstOrNull { it.id == id && it.id != active.id }
-        }
-        return AiRoutingRequestConfig(
-            activeModel = active,
-            fallbackModels = fallbacks,
-            credentials = _state.value.credentials,
-            activeCredentialId = prefs.activeCredentialId,
-            providerMode = prefs.aiProviderMode,
-            timeoutMs = prefs.requestTimeoutSeconds * 1000,
-            maxRetries = prefs.maxRetries,
-            onCredentialRotated = { newId ->
-                scope.launch { prefsRepo.setActiveCredentialId(newId) }
+        scope.launch {
+            val migrated = withContext(Dispatchers.IO) { prefsRepo.migrateLegacyPlaintextKeysIfPresent() }
+            val primary = migrated.firstOrNull { it.enabled && it.apiKey.isNotBlank() }
+            if (primary == null) {
+                _state.value = ModelManagerUiState()
+                return@launch
             }
-        )
+            val masked = DirectGeminiRestClient.maskApiKey(primary.apiKey)
+            val cachedChat = withContext(Dispatchers.IO) { aiRepo.getCachedChatModels(primary.apiKey) }
+            val cachedTts = withContext(Dispatchers.IO) { aiRepo.getCachedTtsModels(primary.apiKey) }
+            val savedModelName = currentPrefs().activeDiscoveredModelName
+                .ifBlank { cachedChat.firstOrNull()?.displayName.orEmpty() }
+
+            _state.value = ModelManagerUiState(
+                credentials = listOf(primary),
+                hasKey = true,
+                maskedKey = masked,
+                isValidating = false,
+                connectionStatus = if (primary.lastTestHealthy == true || cachedChat.isNotEmpty()) {
+                    KeyConnectionStatus.CONNECTED
+                } else {
+                    KeyConnectionStatus.ERROR
+                },
+                statusMessage = primary.lastTestSummary.ifBlank {
+                    if (cachedChat.isNotEmpty()) "Connected (${cachedChat.first().displayName})" else "Tap Retry to verify connection."
+                },
+                activeModelDisplayName = savedModelName,
+                discoveredChatModels = cachedChat,
+                discoveredTtsModels = cachedTts,
+                healthOk = primary.lastTestHealthy ?: cachedChat.isNotEmpty(),
+                healthSummary = primary.lastTestSummary.ifBlank { "Ready" }
+            )
+
+            // Ensure catalog is populated/refreshed in background if cache is empty or expired (>24h)
+            if (cachedChat.isEmpty()) {
+                refreshDiscoveryQuietly(primary.apiKey)
+            }
+        }
+    }
+
+    fun getActiveGeminiKey(): String? {
+        return _state.value.credentials
+            .firstOrNull { it.enabled && it.apiKey.isNotBlank() }
+            ?.apiKey
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: prefsRepo.getPrimaryGeminiKey()
     }
 
     fun saveQuickGeminiKey(apiKey: String) {
-        val clean = apiKey.trim()
+        saveAndValidateGeminiKey(apiKey)
+    }
+
+    fun saveAndValidateGeminiKey(rawKey: String) {
+        val cleanKey = rawKey.trim()
+        if (cleanKey.isBlank()) {
+            _state.value = _state.value.copy(
+                connectionStatus = if (_state.value.hasKey) _state.value.connectionStatus else KeyConnectionStatus.NO_KEY,
+                errorCategory = AiErrorCategory.INVALID_KEY,
+                statusMessage = "Paste a non-empty Google Gemini API key.",
+                healthOk = false,
+                healthSummary = "API key cannot be empty."
+            )
+            return
+        }
+
+        val previousKey = getActiveGeminiKey()
+        if (previousKey != null && previousKey != cleanKey) {
+            aiRepo.clearModelCache()
+        }
+
+        validationJob?.cancel()
+        validationJob = scope.launch {
+            val masked = DirectGeminiRestClient.maskApiKey(cleanKey)
+            val saved = withContext(Dispatchers.IO) {
+                prefsRepo.saveSingleGeminiKey(
+                    rawKey = cleanKey,
+                    summary = "Connecting & discovering newest model...",
+                    healthy = null
+                )
+            }
+            prefsRepo.setActiveCredentialId(saved.firstOrNull()?.id.orEmpty())
+
+            _state.value = _state.value.copy(
+                credentials = saved,
+                hasKey = true,
+                maskedKey = masked,
+                isValidating = true,
+                connectionStatus = KeyConnectionStatus.CONNECTING,
+                errorCategory = null,
+                statusMessage = "Validating key & selecting newest free Gemini model...",
+                healthOk = null,
+                healthSummary = "Connecting..."
+            )
+
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    aiRepo.validateAndConnectKey(cleanKey)
+                }
+                val topModelName = outcome.activeModel?.displayName
+                    ?: outcome.discoveredChatModels.firstOrNull()?.displayName
+                    ?: ""
+                val summary = outcome.testResult.detail
+                val updatedCreds = withContext(Dispatchers.IO) {
+                    prefsRepo.saveSingleGeminiKey(
+                        rawKey = cleanKey,
+                        summary = summary,
+                        healthy = outcome.isValid
+                    )
+                }
+                if (outcome.isValid && topModelName.isNotBlank()) {
+                    prefsRepo.setActiveDiscoveredModelName(topModelName)
+                }
+
+                _state.value = ModelManagerUiState(
+                    credentials = updatedCreds,
+                    hasKey = true,
+                    maskedKey = masked,
+                    isValidating = false,
+                    connectionStatus = if (outcome.isValid) KeyConnectionStatus.CONNECTED else KeyConnectionStatus.ERROR,
+                    errorCategory = outcome.testResult.errorCategory,
+                    statusMessage = summary,
+                    activeModelDisplayName = topModelName,
+                    discoveredChatModels = outcome.discoveredChatModels,
+                    discoveredTtsModels = outcome.discoveredTtsModels,
+                    healthOk = outcome.isValid,
+                    healthSummary = summary
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = "Connection failed. Check internet and tap Retry."
+                _state.value = _state.value.copy(
+                    isValidating = false,
+                    connectionStatus = KeyConnectionStatus.ERROR,
+                    errorCategory = AiErrorCategory.NETWORK_OR_SERVER,
+                    statusMessage = msg,
+                    healthOk = false,
+                    healthSummary = msg
+                )
+            } finally {
+                if (_state.value.isValidating) {
+                    _state.value = _state.value.copy(isValidating = false)
+                }
+            }
+        }
+    }
+
+    fun retryConnection() {
+        val currentKey = getActiveGeminiKey()
+        if (currentKey.isNullOrBlank()) {
+            _state.value = _state.value.copy(
+                hasKey = false,
+                connectionStatus = KeyConnectionStatus.NO_KEY,
+                errorCategory = AiErrorCategory.INVALID_KEY,
+                statusMessage = "Enter your Google Gemini API key first.",
+                healthOk = false,
+                healthSummary = "No API key saved."
+            )
+            return
+        }
+        saveAndValidateGeminiKey(currentKey)
+    }
+
+    fun recordActiveModelUsed(displayName: String) {
+        val clean = displayName.trim()
         if (clean.isBlank()) return
-        val detected = AiProviderType.detectFromApiKey(clean) ?: AiProviderType.GEMINI_DIRECT
-        val existing = _state.value.credentials.firstOrNull {
-            it.apiKey == clean || (it.providerType == detected && _state.value.credentials.size == 1)
-        }
-        addOrUpdateCredential(
-            label = existing?.label ?: if (detected == AiProviderType.GEMINI_DIRECT) "Gemini API Key" else "${detected.label} Key",
-            providerType = detected,
-            apiKey = clean,
-            existingId = existing?.id
-        )
-    }
-
-    fun addOrUpdateCredential(
-        label: String,
-        providerType: AiProviderType,
-        apiKey: String,
-        customBaseUrl: String = "",
-        existingId: String? = null
-    ) {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank()) return
-        val resolvedProvider = AiProviderType.detectFromApiKey(cleanKey)
-            ?.takeIf { existingId == null && customBaseUrl.isBlank() }
-            ?: providerType
-        scope.launch {
-            val entry = StoredApiCredential(
-                id = existingId ?: UUID.randomUUID().toString(),
-                label = label.trim().ifBlank { "${resolvedProvider.label} Key" },
-                providerType = resolvedProvider,
-                apiKey = cleanKey,
-                customBaseUrl = customBaseUrl.trim(),
-                enabled = true
-            )
-            val updated = withContext(Dispatchers.IO) { prefsRepo.saveEncryptedCredential(entry) }
-            _state.value = _state.value.copy(credentials = updated)
-            prefsRepo.setActiveCredentialId(entry.id)
-            prefsRepo.setAiProviderMode(AiProviderMode.CUSTOM_KEYS_ONLY)
-            // Ensure built-in models for this provider are active without any manual model setup
-            val models = currentPrefs().aiModels
-            val curModel = models.firstOrNull { it.id == currentPrefs().activeModelId }
-            if (curModel == null || !curModel.enabled || curModel.providerType != resolvedProvider) {
-                val targetModel = models.firstOrNull { it.providerType == resolvedProvider && it.enabled }
-                    ?: models.firstOrNull { it.providerType == resolvedProvider }
-                if (targetModel != null) {
-                    if (!targetModel.enabled) {
-                        prefsRepo.saveAiModels(models.map { if (it.id == targetModel.id) it.copy(enabled = true) else it })
-                    }
-                    prefsRepo.setActiveModelId(targetModel.id)
-                }
-            }
-            if (resolvedProvider == AiProviderType.GEMINI_DIRECT) {
-                prefsRepo.setFallbackModelIds(listOf("gemini_2_5_pro", "gemini_2_5_flash_lite", "gemini_2_0_flash"))
-            }
-            testCredential(entry)
+        if (_state.value.activeModelDisplayName != clean) {
+            _state.value = _state.value.copy(activeModelDisplayName = clean)
+            scope.launch { prefsRepo.setActiveDiscoveredModelName(clean) }
         }
     }
 
-    fun toggleCredentialEnabled(id: String) {
-        scope.launch {
-            val updated = _state.value.credentials.map {
-                if (it.id == id) it.copy(enabled = !it.enabled) else it
-            }
-            withContext(Dispatchers.IO) { prefsRepo.saveAllEncryptedCredentials(updated) }
-            _state.value = _state.value.copy(credentials = updated)
-        }
-    }
-
-    fun deleteCredential(id: String) {
-        scope.launch {
-            val updated = withContext(Dispatchers.IO) { prefsRepo.removeEncryptedCredential(id) }
-            _state.value = _state.value.copy(
-                credentials = updated,
-                testResults = _state.value.testResults - id
-            )
-        }
-    }
-
-    fun selectActiveCredential(id: String) {
-        scope.launch { prefsRepo.setActiveCredentialId(id) }
-    }
-
-    fun testCredential(credential: StoredApiCredential) {
-        scope.launch {
-            _state.value = _state.value.copy(isTestingHealth = true)
-            val result = withContext(Dispatchers.IO) {
-                aiRepo.testCredential(credential, currentPrefs().aiModels)
-            }
-            val updatedCreds = _state.value.credentials.map {
-                if (it.id == credential.id) {
-                    it.copy(lastTestSummary = result.detail, lastTestHealthy = result.isWorking)
-                } else {
-                    it
-                }
-            }
-            withContext(Dispatchers.IO) { prefsRepo.saveAllEncryptedCredentials(updatedCreds) }
-            _state.value = _state.value.copy(
-                isTestingHealth = false,
-                credentials = updatedCreds,
-                testResults = _state.value.testResults + (credential.id to result),
-                healthOk = result.isWorking,
-                healthSummary = "${credential.label}: ${result.detail}"
-            )
-        }
-    }
-
-    fun testAllCredentials() {
-        val list = _state.value.credentials
-        if (list.isEmpty() || _state.value.isTestingAllCredentials) return
-        scope.launch {
-            _state.value = _state.value.copy(isTestingAllCredentials = true)
-            val newResults = mutableMapOf<String, ApiKeyTestResult>()
-            val models = currentPrefs().aiModels
+    fun removeKeyAndClearAll(onClearConversationState: suspend () -> Unit = {}) {
+        validationJob?.cancel()
+        validationJob = scope.launch {
             withContext(Dispatchers.IO) {
-                list.forEach { cred ->
-                    newResults[cred.id] = aiRepo.testCredential(cred, models)
-                }
+                prefsRepo.clearEncryptedCredentials()
+                aiRepo.clearModelCache()
             }
-            val updatedCreds = list.map { cred ->
-                val r = newResults[cred.id]
-                if (r != null) cred.copy(lastTestSummary = r.detail, lastTestHealthy = r.isWorking)
-                else cred
-            }
-            withContext(Dispatchers.IO) { prefsRepo.saveAllEncryptedCredentials(updatedCreds) }
-            val workingCount = newResults.values.count { it.isWorking }
-            _state.value = _state.value.copy(
-                isTestingAllCredentials = false,
-                credentials = updatedCreds,
-                testResults = newResults,
-                healthOk = workingCount > 0,
-                healthSummary = "$workingCount/${list.size} credentials active"
+            prefsRepo.setActiveCredentialId("")
+            prefsRepo.setActiveDiscoveredModelName("")
+            runCatching { onClearConversationState() }
+            _state.value = ModelManagerUiState(
+                statusMessage = "API key, model cache, and conversation state cleared."
             )
         }
     }
 
-    fun verifyActiveHealth() {
-        if (_state.value.isTestingHealth) return
+    private fun refreshDiscoveryQuietly(apiKey: String) {
         scope.launch {
-            _state.value = _state.value.copy(
-                isTestingHealth = true,
-                healthSummary = "Verifying active provider & model..."
-            )
-            val cfg = buildRoutingConfig()
-            val (ok, msg) = withContext(Dispatchers.IO) { aiRepo.pingHealth(cfg) }
-            _state.value = _state.value.copy(
-                isTestingHealth = false,
-                healthOk = ok,
-                healthSummary = msg
-            )
-        }
-    }
-
-    fun selectActiveModel(modelId: String) {
-        scope.launch {
-            prefsRepo.setActiveModelId(modelId)
-            val model = currentPrefs().aiModels.firstOrNull { it.id == modelId }
-            if (model != null && model.providerType != AiProviderType.FIREBASE_AI &&
-                currentPrefs().aiProviderMode == AiProviderMode.FIREBASE_ONLY
-            ) {
-                prefsRepo.setAiProviderMode(AiProviderMode.AUTO)
+            val outcome = withContext(Dispatchers.IO) {
+                aiRepo.refreshModelsForKey(apiKey, forceRefresh = false)
             }
-        }
-    }
-
-    fun saveCustomModel(
-        displayName: String,
-        modelSlug: String,
-        providerType: AiProviderType,
-        supportsVision: Boolean,
-        contextWindow: Int,
-        customBaseUrl: String = "",
-        editId: String? = null
-    ) {
-        val slug = modelSlug.trim()
-        if (slug.isBlank()) return
-        scope.launch {
-            val current = currentPrefs().aiModels.toMutableList()
-            val id = editId ?: "custom_${UUID.randomUUID().toString().take(8)}"
-            val item = AiModelProfile(
-                id = id,
-                displayName = displayName.trim().ifBlank { slug },
-                modelSlug = slug,
-                providerType = providerType,
-                supportsVision = supportsVision,
-                supportsStreaming = true,
-                contextWindow = contextWindow.coerceIn(2048, 2_000_000),
-                customBaseUrl = customBaseUrl.trim(),
-                enabled = true,
-                isBuiltIn = false
-            )
-            val idx = current.indexOfFirst { it.id == id }
-            if (idx >= 0) current[idx] = item else current.add(0, item)
-            prefsRepo.saveAiModels(current)
-            prefsRepo.setActiveModelId(id)
-        }
-    }
-
-    fun toggleModelEnabled(modelId: String) {
-        scope.launch {
-            val updated = currentPrefs().aiModels.map {
-                if (it.id == modelId) it.copy(enabled = !it.enabled) else it
+            if (outcome.chatModels.isNotEmpty()) {
+                val top = outcome.chatModels.first().displayName
+                prefsRepo.setActiveDiscoveredModelName(top)
+                _state.value = _state.value.copy(
+                    connectionStatus = KeyConnectionStatus.CONNECTED,
+                    activeModelDisplayName = top,
+                    discoveredChatModels = outcome.chatModels,
+                    discoveredTtsModels = outcome.ttsModels,
+                    healthOk = true,
+                    healthSummary = "Connected ($top)"
+                )
             }
-            prefsRepo.saveAiModels(updated)
-        }
-    }
-
-    fun deleteModel(modelId: String) {
-        scope.launch {
-            val updated = currentPrefs().aiModels.filterNot { it.id == modelId }
-            if (updated.isNotEmpty()) {
-                prefsRepo.saveAiModels(updated)
-                if (currentPrefs().activeModelId == modelId) {
-                    prefsRepo.setActiveModelId(updated.first().id)
-                }
-            }
-        }
-    }
-
-    fun toggleFallbackModel(modelId: String) {
-        scope.launch {
-            val cur = currentPrefs().fallbackModelIds.toMutableList()
-            if (modelId in cur) cur.remove(modelId) else cur.add(modelId)
-            prefsRepo.setFallbackModelIds(cur)
         }
     }
 }

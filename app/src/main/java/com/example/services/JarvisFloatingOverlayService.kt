@@ -169,12 +169,7 @@ class JarvisFloatingOverlayService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification("Tap Floating Orb anywhere on screen"))
 
         if (!Settings.canDrawOverlays(this)) {
-            JarvisTaskNotifier.notifyAction(
-                this,
-                "Overlay Permission Needed",
-                "Grant 'Display over other apps' in Android Settings to show the floating JARVIS AI orb.",
-                isError = true
-            )
+            updateOverlayStatus("Grant 'Display over other apps' in Android Settings to show the floating orb.")
             stopSelfCleanly()
             return START_NOT_STICKY
         }
@@ -445,7 +440,6 @@ class JarvisFloatingOverlayService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
             updateOverlayStatus("Microphone permission required. Grant it inside JARVIS.")
-            JarvisTaskNotifier.notifyAction(this, "Mic Permission Required", "Grant Microphone permission to use Voice from overlay.", isError = true)
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {

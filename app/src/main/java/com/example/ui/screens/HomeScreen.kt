@@ -91,7 +91,6 @@ fun HomeScreen(
     onOpenSettings: () -> Unit
 ) {
     val palette = LocalJarvisPalette.current
-    val activeModel = prefs.aiModels.firstOrNull { it.id == prefs.activeModelId }
     val greeting = remember {
         when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
             in 5..11 -> "Good morning"
@@ -101,18 +100,20 @@ fun HomeScreen(
         }
     }
 
-    val hasAnyApiKey = modelState.credentials.any { it.enabled && it.apiKey.isNotBlank() }
+    val hasAnyApiKey = modelState.hasKey
     val statusColor = when {
         !hasAnyApiKey -> palette.warning
         modelState.healthOk == true -> palette.accent
-        modelState.healthOk == false -> palette.warning
+        modelState.healthOk == false -> palette.danger
         else -> if (telemetry.networkConnected) palette.accentCyan else palette.warning
     }
+    val activeLabel = modelState.activeModelDisplayName.ifBlank { "Gemini Auto" }
     val statusLabel = when {
         !telemetry.networkConnected -> "Offline • Device Controls Ready"
-        !hasAnyApiKey -> "Add API Key • Tap Here"
-        modelState.healthOk == true -> "${activeModel?.displayName ?: "AI"} • Verified"
-        else -> activeModel?.displayName ?: "Select AI Model"
+        !hasAnyApiKey -> "Add Gemini Key • Tap Here"
+        modelState.healthOk == true -> "$activeLabel • Connected"
+        modelState.healthOk == false -> "Connection issue • Tap to Retry"
+        else -> activeLabel
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -235,12 +236,12 @@ fun HomeScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Paste Gemini API Key (1 Step)",
+                                    text = "Connect Gemini API Key (1 Step)",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = palette.accent
                                 )
                                 Text(
-                                    text = "Just paste your Gemini API key — latest Gemini 2.5 runs Chat, Voice, Code, Vision & Web automatically.",
+                                    text = "Enter only your Gemini API key — Jarvis connects automatically to the newest free model.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.textSecondary
                                 )

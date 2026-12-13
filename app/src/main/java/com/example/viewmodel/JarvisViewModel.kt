@@ -3,9 +3,9 @@ package com.example.viewmodel
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiCommandInterpreter
-import com.example.ai.AiProviderMode
 import com.example.ai.GeminiAiRepository
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
@@ -15,9 +15,9 @@ import com.example.controllers.AndroidDeviceController
 import com.example.controllers.DeviceTelemetryProvider
 import com.example.data.local.ActionLogEntity
 import com.example.data.local.ActionLogRepository
-import com.example.data.local.ConversationMessageEntity
 import com.example.data.local.JarvisDatabase
 import com.example.data.local.JarvisUserPreferences
+import com.example.data.local.ReminderEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.model.AccentPreset
 import com.example.model.ActionCategory
@@ -44,6 +44,7 @@ import com.example.services.JarvisFloatingOverlayService
 import com.example.services.JarvisNotificationListenerService
 import com.example.services.JarvisTaskNotifier
 import com.example.services.JarvisVoiceForegroundService
+import com.example.services.ReminderScheduler
 import com.example.services.VoiceForegroundServiceState
 import com.example.voice.FemaleVoiceManager
 import com.example.voice.FemaleVoiceUiState
@@ -72,16 +73,22 @@ data class DeviceHubState(
     val pendingConfirmation: PendingConfirmation? = null
 )
 
-class JarvisViewModel(application: Application) : AndroidViewModel(application) {
+class JarvisViewModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle
+) : AndroidViewModel(application) {
 
     private val appContext = application
     private val db = JarvisDatabase.getInstance(application)
     private val telemetryProvider = DeviceTelemetryProvider(application)
     private val controller = AndroidDeviceController(application, telemetryProvider)
     private val localInterpreter: AiCommandInterpreter = SampleAiCommandInterpreter()
-    private val aiRepo = GeminiAiRepository()
+    private val aiRepo = GeminiAiRepository(application)
     private val actionLogRepo = ActionLogRepository(db.actionLogDao())
     private val prefsRepo = UserPreferencesRepository(application)
+
+    @Volatile
+    private var appInForeground: Boolean = true
 
     val userPrefs: StateFlow<JarvisUserPreferences> = prefsRepo.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JarvisUserPreferences())
@@ -107,11 +114,28 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         codingController = codingController,
         scope = viewModelScope,
         currentPrefs = { userPrefs.value },
+        isAppInForeground = { appInForeground },
+        onActiveSessionChanged = { sid -> savedStateHandle[KEY_ACTIVE_SESSION_ID] = sid },
         onSpeakReply = { text -> speakIfEnabled(text) },
-        onNotifyResult = { title, message, copyText, isError ->
-            JarvisTaskNotifier.notifyAction(appContext, title, message, copyText, isError)
-        }
+        onBackgroundReply = { sessionId, title, replyText, isError ->
+            JarvisTaskNotifier.notifyBackgroundReply(
+                context = appContext,
+                sessionId = sessionId,
+                title = title,
+                replyText = replyText,
+                isError = isError
+            )
+        },
+        initialSessionId = savedStateHandle.get<Long>(KEY_ACTIVE_SESSION_ID)
     )
+
+    val chatDraft: StateFlow<String> = savedStateHandle.getStateFlow(KEY_CHAT_DRAFT, "")
+
+    private val _openChatSignal = MutableStateFlow(0L)
+    val openChatSignal: StateFlow<Long> = _openChatSignal.asStateFlow()
+
+    val reminders: StateFlow<List<ReminderEntity>> = db.reminderDao().observeReminders()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _deviceState = MutableStateFlow(DeviceHubState())
     val deviceState: StateFlow<DeviceHubState> = _deviceState.asStateFlow()
@@ -161,18 +185,70 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     externalProviderUrl = prefs.externalTtsUrl
                 )
                 val geminiKeys = modState.credentials
-                    .filter { it.enabled && it.providerType == com.example.ai.AiProviderType.GEMINI_DIRECT && it.apiKey.isNotBlank() }
-                    .let { list ->
-                        val activeFirst = list.filter { it.id == prefs.activeCredentialId } +
-                            list.filterNot { it.id == prefs.activeCredentialId }
-                        activeFirst.map { it.apiKey }
-                    }
+                    .filter { it.enabled && it.apiKey.isNotBlank() }
+                    .map { it.apiKey }
+                val ttsSlugs = modState.discoveredTtsModels.map { it.slug }
                 femaleVoiceManager.setGeminiVoiceConfig(
                     apiKeys = geminiKeys,
+                    ttsModelSlugs = ttsSlugs,
                     enabled = prefs.aiNaturalVoiceEnabled,
                     personaName = prefs.geminiVoicePersona
                 )
             }
+        }
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+    }
+
+    fun updateChatDraft(draft: String) {
+        savedStateHandle[KEY_CHAT_DRAFT] = draft
+    }
+
+    fun openConversationFromNotification(sessionId: Long) {
+        if (sessionId > 0L) {
+            chatController.openSessionById(sessionId)
+        }
+        _openChatSignal.value = System.currentTimeMillis()
+    }
+
+    fun scheduleReminder(title: String, message: String, delayMinutes: Int) {
+        val safeMinutes = delayMinutes.coerceIn(1, 10_080)
+        val triggerAt = System.currentTimeMillis() + safeMinutes * 60_000L
+        viewModelScope.launch(Dispatchers.IO) {
+            ReminderScheduler.scheduleNewReminder(
+                context = appContext,
+                title = title,
+                message = message,
+                triggerAtMs = triggerAt,
+                sessionId = chatController.state.value.activeSessionId
+            )
+        }
+    }
+
+    fun scheduleReminderAt(title: String, message: String, triggerAtMs: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ReminderScheduler.scheduleNewReminder(
+                context = appContext,
+                title = title,
+                message = message,
+                triggerAtMs = triggerAtMs,
+                sessionId = chatController.state.value.activeSessionId
+            )
+        }
+    }
+
+    fun deleteReminder(reminderId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ReminderScheduler.cancelReminder(appContext, reminderId)
+        }
+    }
+
+    fun removeKeyAndClearAll() {
+        modelManager.removeKeyAndClearAll {
+            updateChatDraft("")
+            chatController.clearAllChatsSync()
         }
     }
 
@@ -255,17 +331,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleFloatingOverlay() {
         if (overlayState.value.isRunning) {
             JarvisFloatingOverlayService.stopOverlay(appContext)
-            JarvisTaskNotifier.notifyAction(appContext, "Floating Orb", "Floating assistant overlay stopped.")
             return
         }
         if (!android.provider.Settings.canDrawOverlays(appContext)) {
             openSystemSettings(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-            JarvisTaskNotifier.notifyAction(
-                appContext,
-                "Overlay Permission Needed",
-                "Allow Display over other apps to show the floating JARVIS Orb.",
-                isError = true
-            )
             return
         }
         JarvisFloatingOverlayService.startOverlay(appContext)
@@ -290,7 +359,32 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (text.isBlank() && imageBitmap == null && attachmentTextContext.isBlank()) return
 
         viewModelScope.launch {
+            // Natural-language quick reminder extraction (e.g., "remind me in 5 minutes to call mom")
             if (imageBitmap == null && attachmentTextContext.isBlank() && text.isNotBlank()) {
+                val reminderMatch = parseQuickReminder(text)
+                if (reminderMatch != null) {
+                    val (delayMs, taskTitle) = reminderMatch
+                    val triggerAt = System.currentTimeMillis() + delayMs
+                    withContext(Dispatchers.IO) {
+                        ReminderScheduler.scheduleNewReminder(
+                            context = appContext,
+                            title = taskTitle,
+                            message = taskTitle,
+                            triggerAtMs = triggerAt,
+                            sessionId = chatController.state.value.activeSessionId
+                        )
+                    }
+                    val out = ExecutionOutcome(
+                        actionId = "REMINDER",
+                        title = "Reminder Scheduled",
+                        detail = "I'll remind you: $taskTitle",
+                        verificationStatus = VerificationStatus.VERIFIED,
+                        spokenResponse = "Reminder set for $taskTitle."
+                    )
+                    recordOutcome(text, source, out)
+                    return@launch
+                }
+
                 val localMatch = withContext(Dispatchers.Default) {
                     localInterpreter.interpretCommand(text)
                 }
@@ -332,6 +426,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun parseQuickReminder(raw: String): Pair<Long, String>? {
+        val m = Regex(
+            "^remind\\s+me\\s+in\\s+(\\d{1,3})\\s*(second|seconds|sec|minute|minutes|min|hour|hours|hr)\\s*(?:to|about)?\\s*(.+)?$",
+            RegexOption.IGNORE_CASE
+        ).find(raw.trim()) ?: return null
+        val amount = m.groupValues[1].toLongOrNull()?.coerceAtLeast(1L) ?: return null
+        val unit = m.groupValues[2].lowercase()
+        val task = m.groupValues[3].trim().ifBlank { "Jarvis Reminder" }
+        val multiplier = when {
+            unit.startsWith("sec") -> 1_000L
+            unit.startsWith("min") -> 60_000L
+            else -> 3_600_000L
+        }
+        return (amount * multiplier) to task
+    }
+
     fun startToolChat(tool: JarvisToolId) {
         chatController.createNewSession(tool)
     }
@@ -347,8 +457,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setSpeedMode(mode: SpeedMode) = viewModelScope.launch { prefsRepo.setSpeedMode(mode) }
     fun setMasterPrompt(prompt: String) = viewModelScope.launch { prefsRepo.setMasterPrompt(prompt) }
     fun setTemperatureAndMaxTokens(t: Float, max: Int) = viewModelScope.launch { prefsRepo.setTemperatureAndMaxTokens(t, max) }
-    fun setAiProviderMode(mode: AiProviderMode) = viewModelScope.launch { prefsRepo.setAiProviderMode(mode) }
-    fun setTimeoutAndRetries(sec: Int, retries: Int) = viewModelScope.launch { prefsRepo.setTimeoutAndRetries(sec, retries) }
     fun setPersonality(p: AssistantPersonality) = viewModelScope.launch { prefsRepo.setPersonality(p) }
     fun setLanguage(l: AssistantLanguage) = viewModelScope.launch {
         val c = userPrefs.value
@@ -365,7 +473,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun clearActionLogs() = viewModelScope.launch(Dispatchers.IO) { actionLogRepo.clear() }
     fun resetAllPreferences() = viewModelScope.launch {
         prefsRepo.resetAllPreferences()
-        modelManager.reloadCredentials()
+        removeKeyAndClearAll()
     }
 
     fun buildMemoryExportJson(): String {
@@ -487,13 +595,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _deviceState.value = _deviceState.value.copy(lastOutcome = outcome)
         refreshSystemSnapshot()
         speakIfEnabled(outcome.spokenResponse)
-        JarvisTaskNotifier.notifyAction(
-            context = appContext,
-            title = outcome.title,
-            message = outcome.detail,
-            isError = outcome.verificationStatus == VerificationStatus.FAILED ||
-                outcome.verificationStatus == VerificationStatus.BLOCKED
-        )
         withContext(Dispatchers.IO) {
             actionLogRepo.record(
                 ActionLogEntity(
@@ -520,5 +621,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         telemetryProvider.unregister()
         femaleVoiceManager.release()
+    }
+
+    companion object {
+        private const val KEY_ACTIVE_SESSION_ID = "jarvis_active_session_id"
+        private const val KEY_CHAT_DRAFT = "jarvis_chat_draft_text"
     }
 }

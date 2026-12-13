@@ -30,7 +30,7 @@ data class ConversationSessionEntity(
     @PrimaryKey val id: Long,
     val title: String,
     val toolId: String = "general",
-    val modelId: String = "gemini-2.5-flash",
+    val modelId: String = "Gemini Auto",
     val isPinned: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
@@ -46,7 +46,7 @@ data class ConversationMessageEntity(
     val content: String,
     val languageCode: String = "en",
     val providerName: String = "Gemini",
-    val modelName: String = "gemini-2.5-flash",
+    val modelName: String = "",
     val hasImageAttachment: Boolean = false,
     val attachmentLabel: String = "",
     val isError: Boolean = false
@@ -78,6 +78,17 @@ data class UsageSessionEntity(
     val durationMs: Long,
     val requestCount: Int,
     val subject: String = "General"
+)
+
+@Entity(tableName = "reminders")
+data class ReminderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val message: String = "",
+    val triggerAtMs: Long,
+    val sessionId: Long = 0L,
+    val isCompleted: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -185,6 +196,33 @@ interface UsageSessionDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface ReminderDao {
+    @Query("SELECT * FROM reminders ORDER BY isCompleted ASC, triggerAtMs ASC")
+    fun observeReminders(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders WHERE isCompleted = 0 ORDER BY triggerAtMs ASC")
+    fun observePendingReminders(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders WHERE isCompleted = 0 ORDER BY triggerAtMs ASC")
+    suspend fun getPendingRemindersSnapshot(): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): ReminderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(reminder: ReminderEntity): Long
+
+    @Query("UPDATE reminders SET isCompleted = 1 WHERE id = :id")
+    suspend fun markCompleted(id: Long)
+
+    @Query("DELETE FROM reminders WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM reminders")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         ActionLogEntity::class,
@@ -192,9 +230,10 @@ interface UsageSessionDao {
         ConversationMessageEntity::class,
         CodingProjectEntity::class,
         ProjectFileEntity::class,
-        UsageSessionEntity::class
+        UsageSessionEntity::class,
+        ReminderEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -202,6 +241,7 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun conversationDao(): ConversationDao
     abstract fun codingProjectDao(): CodingProjectDao
     abstract fun usageSessionDao(): UsageSessionDao
+    abstract fun reminderDao(): ReminderDao
 
     companion object {
         @Volatile

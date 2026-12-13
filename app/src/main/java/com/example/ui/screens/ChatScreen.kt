@@ -9,7 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,17 +34,20 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -53,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ai.AiErrorCategory
 import com.example.data.local.ConversationMessageEntity
 import com.example.data.local.ConversationSessionEntity
 import com.example.data.local.JarvisUserPreferences
@@ -92,8 +96,12 @@ fun ChatScreen(
     sessions: List<ConversationSessionEntity>,
     orbState: AiOrbState,
     audioLevel: Float,
+    draftText: String,
+    onDraftChanged: (String) -> Unit,
     onSend: (prompt: String, image: Bitmap?, attachLabel: String, attachText: String) -> Unit,
     onStopGeneration: () -> Unit,
+    onRetry: () -> Unit,
+    onDismissError: () -> Unit = {},
     onRegenerate: () -> Unit,
     onEditAndResend: (ConversationMessageEntity, String) -> Unit,
     onDeleteMessage: (ConversationMessageEntity) -> Unit,
@@ -105,14 +113,13 @@ fun ChatScreen(
     onRenameSession: (Long, String) -> Unit,
     onTogglePinSession: (ConversationSessionEntity) -> Unit,
     onDeleteSession: (Long) -> Unit,
-    onOpenModelManager: () -> Unit,
+    onOpenKeySetup: () -> Unit,
     hasConfiguredApiKey: Boolean = true
 ) {
     val palette = LocalJarvisPalette.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
 
-    var input by remember { mutableStateOf("") }
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var attachedDocLabel by remember { mutableStateOf("") }
     var attachedDocContent by remember { mutableStateOf("") }
@@ -208,9 +215,9 @@ fun ChatScreen(
                         )
                         V3StatusPill(
                             label = chatState.activeModelLabel,
-                            color = palette.accent,
-                            icon = Icons.Rounded.Tune,
-                            onClick = onOpenModelManager
+                            color = if (hasConfiguredApiKey) palette.accent else palette.warning,
+                            icon = Icons.Rounded.Key,
+                            onClick = onOpenKeySetup
                         )
                     }
                 }
@@ -255,7 +262,7 @@ fun ChatScreen(
                                     color = palette.textPrimary
                                 )
                                 Text(
-                                    text = "Ask questions, paste documents, attach photos, or write code.",
+                                    text = "Ask questions, attach photos or documents, or write code.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.textSecondary
                                 )
@@ -277,28 +284,53 @@ fun ChatScreen(
                         },
                         onDelete = onDeleteMessage,
                         onRegenerate = onRegenerate,
+                        onRetry = onRetry,
                         onPreviewHtml = { previewHtmlCode = it }
                     )
                 }
 
-                if (chatState.isStreaming) {
+                if (chatState.isStreaming || chatState.isConnecting) {
                     item(key = "streaming_bubble") {
-                        ChatMessageCard(
-                            msg = ConversationMessageEntity(
-                                id = -1L,
-                                role = "assistant",
-                                content = chatState.streamingText.ifBlank { "Thinking..." },
-                                modelName = chatState.activeModelLabel
-                            ),
-                            compactMode = prefs.compactChatMode,
-                            isLastAssistant = false,
-                            onSpeak = {},
-                            onShare = {},
-                            onEditUser = {},
-                            onDelete = {},
-                            onRegenerate = {},
-                            onPreviewHtml = {}
-                        )
+                        if (chatState.streamingText.isBlank()) {
+                            V3SurfaceCard(
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier.testTag("chat_typing_indicator")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = palette.accent
+                                    )
+                                    Text(
+                                        text = if (chatState.isConnecting) "Connecting to Gemini..." else "Jarvis is typing...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                            }
+                        } else {
+                            ChatMessageCard(
+                                msg = ConversationMessageEntity(
+                                    id = -1L,
+                                    role = "assistant",
+                                    content = chatState.streamingText,
+                                    modelName = chatState.activeModelLabel
+                                ),
+                                compactMode = prefs.compactChatMode,
+                                isLastAssistant = false,
+                                onSpeak = {},
+                                onShare = {},
+                                onEditUser = {},
+                                onDelete = {},
+                                onRegenerate = {},
+                                onRetry = {},
+                                onPreviewHtml = {}
+                            )
+                        }
                     }
                 }
             }
@@ -341,11 +373,69 @@ fun ChatScreen(
                 }
             }
 
-            // Inline 1-tap API key setup banner if missing or rejected
-            if (!hasConfiguredApiKey || chatState.isAuthOrAppCheckError) {
+            // Explicit Error Banner with Working Retry Button
+            if (chatState.lastError != null && !chatState.isStreaming) {
+                V3SurfaceCard(
+                    accentBorder = false,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .testTag("chat_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = palette.danger, modifier = Modifier.size(18.dp))
+                            Column {
+                                Text(
+                                    text = chatState.lastErrorCategory?.userTitle ?: "Request issue",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = palette.danger
+                                )
+                                Text(
+                                    text = chatState.lastError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (chatState.lastErrorCategory == AiErrorCategory.INVALID_KEY) {
+                                OutlinedButton(onClick = onOpenKeySetup) { Text("Fix Key") }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onRetry,
+                                    modifier = Modifier.testTag("chat_retry_button")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Retry")
+                                }
+                            }
+                            IconButton(onClick = onDismissError, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss error", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Missing API key prompt banner
+            if (!hasConfiguredApiKey) {
                 V3SurfaceCard(
                     accentBorder = true,
-                    onClick = onOpenModelManager,
+                    onClick = onOpenKeySetup,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("chat_add_key_banner")
                 ) {
@@ -355,8 +445,7 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (!hasConfiguredApiKey) "Paste your Gemini API key (no model setup needed)"
-                            else "Gemini API key check needed — tap to update",
+                            text = "Add your Google Gemini API key in Settings to connect.",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.warning,
                             modifier = Modifier.weight(1f)
@@ -367,12 +456,20 @@ fun ChatScreen(
                 }
             }
 
-            // Stop Generation bar while streaming
-            if (chatState.isStreaming) {
+            // Cancel / Queue status bar while waiting
+            if (chatState.isStreaming || chatState.isConnecting || chatState.queuedMessagesCount > 0) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (chatState.queuedMessagesCount > 0) {
+                        V3StatusPill(
+                            label = "${chatState.queuedMessagesCount} queued",
+                            color = palette.accentCyan
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Button(
                         onClick = onStopGeneration,
                         colors = ButtonDefaults.buttonColors(
@@ -383,12 +480,12 @@ fun ChatScreen(
                     ) {
                         Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Stop Generation")
+                        Text("Cancel Request")
                     }
                 }
             }
 
-            // Bottom Composer
+            // Bottom Composer (always enabled & ready; queues seamlessly if a request is in flight)
             Surface(
                 color = palette.surface,
                 tonalElevation = 0.dp,
@@ -405,27 +502,32 @@ fun ChatScreen(
                         onClick = {
                             imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
-                        modifier = Modifier.size(44.dp).testTag("chat_attach_image")
+                        modifier = Modifier.size(48.dp).testTag("chat_attach_image")
                     ) {
                         Icon(Icons.Rounded.Image, contentDescription = "Attach Image", tint = palette.textSecondary)
                     }
                     IconButton(
                         onClick = { docPicker.launch(arrayOf("text/*", "application/json")) },
-                        modifier = Modifier.size(44.dp).testTag("chat_attach_doc")
+                        modifier = Modifier.size(48.dp).testTag("chat_attach_doc")
                     ) {
                         Icon(Icons.Rounded.AttachFile, contentDescription = "Attach Document", tint = palette.textSecondary)
                     }
 
                     OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
+                        value = draftText,
+                        onValueChange = onDraftChanged,
                         modifier = Modifier.weight(1f).testTag("chat_input_field"),
-                        placeholder = { Text("Message JARVIS...", maxLines = 1) },
+                        placeholder = {
+                            Text(
+                                if (chatState.isStreaming) "Type next message (auto-queued)..." else "Message JARVIS...",
+                                maxLines = 1
+                            )
+                        },
                         maxLines = 4,
                         shape = RoundedCornerShape(22.dp)
                     )
 
-                    if (input.isBlank() && attachedBitmap == null && attachedDocContent.isBlank()) {
+                    if (draftText.isBlank() && attachedBitmap == null && attachedDocContent.isBlank()) {
                         FilledIconButton(
                             onClick = onStartVoice,
                             modifier = Modifier.size(48.dp).testTag("chat_mic_button"),
@@ -440,11 +542,11 @@ fun ChatScreen(
                     } else {
                         FilledIconButton(
                             onClick = {
-                                val text = input.trim()
+                                val text = draftText.trim()
                                 val bmp = attachedBitmap
                                 val docLabel = attachedDocLabel
                                 val docText = attachedDocContent
-                                input = ""
+                                onDraftChanged("")
                                 attachedBitmap = null
                                 attachedDocLabel = ""
                                 attachedDocContent = ""

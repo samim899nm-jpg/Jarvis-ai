@@ -112,7 +112,7 @@ fun GlobalSearchSheet(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Icon(Icons.Rounded.Settings, contentDescription = null, tint = palette.accent)
-                                Text("AI Models & API Keys", color = palette.textPrimary)
+                                Text("Gemini API Key Setup", color = palette.textPrimary)
                             }
                         }
                     }

@@ -2,7 +2,6 @@ package com.example.voice
 
 import android.util.Base64
 import android.util.Log
-import com.example.ai.DirectGeminiRestClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -15,7 +14,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val GEMINI_TTS_TAG = "GeminiNaturalTts"
-private const val GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
 private const val GEMINI_TTS_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 enum class GeminiVoicePersona(
@@ -52,13 +50,15 @@ sealed interface GeminiTtsResult {
 }
 
 /**
- * Generates studio-quality neural human speech (24kHz 16-bit PCM) directly using the user's
- * Gemini API key via Gemini 2.5 Flash Preview TTS — zero extra keys or services required.
+ * Generates neural speech (PCM) dynamically using discovered >= 3.0 TTS-capable Gemini models.
+ * Zero hardcoded model slugs: if no eligible TTS model is discovered, callers fall back smoothly
+ * to on-device Android Neural TTS.
  */
 class GeminiNaturalTtsClient {
 
     suspend fun synthesizePcm(
         apiKeys: List<String>,
+        ttsModelSlugs: List<String>,
         text: String,
         voiceName: String = GeminiVoicePersona.AOEDE.voiceName,
         startKeyIndex: Int = 0,
@@ -72,6 +72,10 @@ class GeminiNaturalTtsClient {
         if (cleanKeys.isEmpty()) {
             return GeminiTtsResult.Failure("No Gemini API key available")
         }
+        val cleanModels = ttsModelSlugs.map { it.trim() }.filter { it.isNotBlank() }
+        if (cleanModels.isEmpty()) {
+            return GeminiTtsResult.Failure("No eligible Gemini TTS model discovered — using device voice")
+        }
 
         val resolvedVoice = GeminiVoicePersona.fromName(voiceName).voiceName
         val rotationOrder = buildKeyRotationOrder(cleanKeys.size, startKeyIndex)
@@ -81,22 +85,26 @@ class GeminiNaturalTtsClient {
         for (keyIdx in rotationOrder) {
             currentCoroutineContext().ensureActive()
             val key = cleanKeys[keyIdx]
-            val result = callGeminiTtsEndpoint(
-                apiKey = key,
-                text = cleanText,
-                voiceName = resolvedVoice,
-                timeoutMs = timeoutMs
-            )
-            when (result) {
-                is GeminiTtsResult.Success -> return result
-                is GeminiTtsResult.Failure -> {
-                    lastError = result.message
-                    lastCode = result.statusCode
-                    val retryable = result.statusCode == 429 || result.statusCode >= 500 || result.statusCode == 0
-                    if (!retryable) {
-                        return result
+            for (modelSlug in cleanModels) {
+                currentCoroutineContext().ensureActive()
+                val result = callGeminiTtsEndpoint(
+                    apiKey = key,
+                    modelSlug = modelSlug,
+                    text = cleanText,
+                    voiceName = resolvedVoice,
+                    timeoutMs = timeoutMs
+                )
+                when (result) {
+                    is GeminiTtsResult.Success -> return result
+                    is GeminiTtsResult.Failure -> {
+                        lastError = result.message
+                        lastCode = result.statusCode
+                        val canTryNextModel = result.statusCode == 404 || result.statusCode == 429 || result.statusCode >= 500 || result.statusCode == 0
+                        if (!canTryNextModel) {
+                            return result
+                        }
+                        Log.w(GEMINI_TTS_TAG, "TTS call on $modelSlug failed (${result.statusCode}), trying fallback.")
                     }
-                    Log.w(GEMINI_TTS_TAG, "TTS key ${DirectGeminiRestClient.maskApiKey(key)} failed (${result.statusCode}), rotating.")
                 }
             }
         }
@@ -105,13 +113,14 @@ class GeminiNaturalTtsClient {
 
     private fun callGeminiTtsEndpoint(
         apiKey: String,
+        modelSlug: String,
         text: String,
         voiceName: String,
         timeoutMs: Int
     ): GeminiTtsResult {
         var conn: HttpURLConnection? = null
         return try {
-            val endpoint = "$GEMINI_TTS_BASE/$GEMINI_TTS_MODEL:generateContent?key=$apiKey"
+            val endpoint = "$GEMINI_TTS_BASE/$modelSlug:generateContent?key=$apiKey"
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = minOf(timeoutMs, 10_000)

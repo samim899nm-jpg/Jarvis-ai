@@ -1,6 +1,7 @@
 package com.example.services
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -19,57 +20,92 @@ import com.example.R
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Posts rich Android task notifications for every JARVIS action, background command,
- * website/app launch, Gemini Vision summary, and code error fix — with one-tap Copy & Open actions.
+ * Manages real-time Android heads-up notifications strictly for:
+ * 1. Assistant replies that finish while the app is in the background.
+ * 2. User-scheduled reminders.
+ * Never posts trivial status updates.
  */
 object JarvisTaskNotifier {
 
-    private const val CHANNEL_ID = "jarvis_task_alerts"
-    private const val CHANNEL_NAME = "JARVIS Task & AI Alerts"
+    const val CHANNEL_ID = "jarvis_assistant_alerts"
+    const val CHANNEL_NAME = "Jarvis Replies & Reminders"
+    const val EXTRA_SESSION_ID = "extra_session_id"
+    const val EXTRA_OPEN_CHAT = "extra_open_chat"
+    const val EXTRA_REMINDER_ID = "extra_reminder_id"
+
     private val nextId = AtomicInteger(5200)
 
-    fun notifyAction(
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun ensureChannel(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannel(nm)
+    }
+
+    fun buildOpenConversationIntent(
         context: Context,
+        sessionId: Long
+    ): Intent {
+        return Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_SESSION_ID, sessionId)
+            putExtra(EXTRA_OPEN_CHAT, true)
+        }
+    }
+
+    fun buildOpenConversationPendingIntent(
+        context: Context,
+        sessionId: Long,
+        requestCode: Int
+    ): PendingIntent {
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            buildOpenConversationIntent(context, sessionId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    /**
+     * Posts a high-priority heads-up notification when an assistant reply completes
+     * while the app is in the background. Tapping opens the exact conversation [sessionId].
+     */
+    fun notifyBackgroundReply(
+        context: Context,
+        sessionId: Long,
         title: String,
-        message: String,
-        copyText: String? = null,
+        replyText: String,
         isError: Boolean = false
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
-
+        if (!hasNotificationPermission(context)) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureChannel(nm)
 
         val notifId = nextId.incrementAndGet()
-        val openIntent = PendingIntent.getActivity(
-            context,
-            notifId,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
+        val openPending = buildOpenConversationPendingIntent(context, sessionId, notifId)
 
-        val cleanMsg = message.trim().ifBlank { "Task completed." }
+        val cleanMsg = replyText.trim().ifBlank { "Assistant reply ready." }
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(if (isError) "JARVIS Alert: $title" else "JARVIS: $title")
+            .setContentTitle(title.ifBlank { if (isError) "Jarvis Alert" else "Jarvis Reply" })
             .setContentText(cleanMsg.take(120))
-            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanMsg.take(900)))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanMsg.take(1200)))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
             .setAutoCancel(true)
-            .setContentIntent(openIntent)
+            .setContentIntent(openPending)
 
-        if (!copyText.isNullOrBlank()) {
+        if (!isError && cleanMsg.isNotBlank()) {
             val copyIntent = Intent(context, JarvisNotificationActionReceiver::class.java).apply {
                 action = JarvisNotificationActionReceiver.ACTION_COPY_TEXT
-                putExtra(JarvisNotificationActionReceiver.EXTRA_COPY_TEXT, copyText.take(8000))
+                putExtra(JarvisNotificationActionReceiver.EXTRA_COPY_TEXT, cleanMsg.take(8000))
             }
             val copyPending = PendingIntent.getBroadcast(
                 context,
@@ -77,22 +113,72 @@ object JarvisTaskNotifier {
                 copyIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            builder.addAction(0, "Copy Output", copyPending)
+            builder.addAction(0, "Copy", copyPending)
         }
 
         runCatching { nm.notify(notifId, builder.build()) }
     }
 
+    /**
+     * Posts a high-priority heads-up notification for a scheduled user reminder.
+     */
+    fun notifyReminder(
+        context: Context,
+        reminderId: Long,
+        title: String,
+        message: String,
+        sessionId: Long = 0L
+    ) {
+        if (!hasNotificationPermission(context)) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannel(nm)
+
+        val notifId = 80_000 + (reminderId % 10_000L).toInt()
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (sessionId > 0L) {
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                putExtra(EXTRA_OPEN_CHAT, true)
+            }
+            putExtra(EXTRA_REMINDER_ID, reminderId)
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val cleanTitle = title.trim().ifBlank { "Jarvis Reminder" }
+        val cleanBody = message.trim().ifBlank { cleanTitle }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Reminder: $cleanTitle")
+            .setContentText(cleanBody.take(120))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody.take(900)))
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .build()
+
+        runCatching { nm.notify(notifId, notification) }
+    }
+
     private fun ensureChannel(nm: NotificationManager) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val existing = nm.getNotificationChannel(CHANNEL_ID)
-            if (existing == null) {
+            if (existing == null || existing.importance < NotificationManager.IMPORTANCE_HIGH) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
                     CHANNEL_NAME,
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Alerts when JARVIS executes background commands, opens apps/sites, or fixes code."
+                    description = "Heads-up alerts for background Jarvis replies and scheduled reminders."
+                    enableVibration(true)
+                    enableLights(true)
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -107,7 +193,7 @@ class JarvisNotificationActionReceiver : BroadcastReceiver() {
             if (text.isNotBlank()) {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("JARVIS Copy", text))
-                Toast.makeText(context, "Copied JARVIS output to clipboard", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Copied output to clipboard", Toast.LENGTH_SHORT).show()
             }
         }
     }

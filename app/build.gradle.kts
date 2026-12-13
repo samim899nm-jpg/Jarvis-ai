@@ -14,8 +14,8 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.jarviscontrol.xqkvmw"
-    minSdk = 24
-    targetSdk = 34
+    minSdk = 26
+    targetSdk = 36
     versionCode = 7
     versionName = "3.0.0"
 

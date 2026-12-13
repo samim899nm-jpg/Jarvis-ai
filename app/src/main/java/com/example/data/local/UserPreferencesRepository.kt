@@ -7,10 +7,6 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.ai.AiModelCatalog
-import com.example.ai.AiModelProfile
-import com.example.ai.AiProviderMode
-import com.example.ai.AiProviderType
 import com.example.ai.SpeedMode
 import com.example.ai.StoredApiCredential
 import com.example.model.AccentPreset
@@ -30,7 +26,7 @@ data class JarvisUserPreferences(
     val confirmSensitiveActions: Boolean = true,
     val onboardingCompleted: Boolean = false,
     val userName: String = "Commander",
-    // V3.0 Appearance & Performance
+    // Appearance & Performance
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accentPreset: AccentPreset = AccentPreset.EMERALD,
     val animationQuality: AnimationQuality = AnimationQuality.LOW,
@@ -46,14 +42,10 @@ data class JarvisUserPreferences(
     val externalTtsUrl: String = "",
     val aiNaturalVoiceEnabled: Boolean = true,
     val geminiVoicePersona: String = "Aoede",
-    // Multi-Provider AI Config (actual keys stored encrypted in SecureCredentialStore)
-    val aiProviderMode: AiProviderMode = AiProviderMode.AUTO,
-    val activeModelId: String = "gemini_2_5_flash",
+    // Automatic Gemini Config (API key is stored exclusively encrypted in SecureCredentialStore)
     val activeCredentialId: String = "",
-    val aiModels: List<AiModelProfile> = AiModelCatalog.builtInModels,
-    val fallbackModelIds: List<String> = listOf("gemini_2_5_pro", "gemini_2_5_flash_lite", "gemini_2_0_flash"),
-    val requestTimeoutSeconds: Int = 25,
-    val maxRetries: Int = 2,
+    val activeDiscoveredModelName: String = "",
+    val requestTimeoutSeconds: Int = 60,
     val speedMode: SpeedMode = SpeedMode.MEDIUM,
     val masterPrompt: String = "",
     val aiTemperature: Float = 0.65f,
@@ -93,16 +85,16 @@ class UserPreferencesRepository(private val context: Context) {
         val AI_NATURAL_VOICE_ENABLED = booleanPreferencesKey("ai_natural_voice_enabled")
         val GEMINI_VOICE_PERSONA = stringPreferencesKey("gemini_voice_persona")
 
-        // Legacy plaintext key slot — kept only to migrate & erase securely
+        // Legacy preference keys — removed cleanly on migration
         val LEGACY_GEMINI_API_KEYS_JSON = stringPreferencesKey("gemini_api_keys_json")
+        val LEGACY_AI_PROVIDER_MODE = stringPreferencesKey("ai_provider_mode")
+        val LEGACY_ACTIVE_MODEL_ID = stringPreferencesKey("v3_active_model_id")
+        val LEGACY_AI_MODELS_JSON = stringPreferencesKey("v3_ai_models_json")
+        val LEGACY_FALLBACK_MODEL_IDS = stringPreferencesKey("v3_fallback_model_ids")
 
-        val AI_PROVIDER_MODE = stringPreferencesKey("ai_provider_mode")
-        val ACTIVE_MODEL_ID = stringPreferencesKey("v3_active_model_id")
         val ACTIVE_CREDENTIAL_ID = stringPreferencesKey("v3_active_credential_id")
-        val AI_MODELS_JSON = stringPreferencesKey("v3_ai_models_json")
-        val FALLBACK_MODEL_IDS = stringPreferencesKey("v3_fallback_model_ids")
+        val ACTIVE_DISCOVERED_MODEL_NAME = stringPreferencesKey("v4_active_discovered_model_name")
         val REQUEST_TIMEOUT_SEC = intPreferencesKey("v3_timeout_sec")
-        val MAX_RETRIES = intPreferencesKey("v3_max_retries")
         val SPEED_MODE = stringPreferencesKey("speed_mode")
         val MASTER_PROMPT = stringPreferencesKey("master_prompt")
         val AI_TEMP = floatPreferencesKey("ai_temp")
@@ -119,17 +111,6 @@ class UserPreferencesRepository(private val context: Context) {
     val preferences: Flow<JarvisUserPreferences> = context.jarvisPrefsDataStore.data.map { p ->
         val themeMode = p[Keys.THEME_MODE]?.let { ThemeMode.fromId(it) }
             ?: if (p[Keys.IS_DARK_LEGACY] == false) ThemeMode.LIGHT else ThemeMode.DARK
-        val models = AiModelCatalog.decodeModelsJson(p[Keys.AI_MODELS_JSON].orEmpty())
-        val activeModelId = p[Keys.ACTIVE_MODEL_ID]?.takeIf { id -> models.any { it.id == id } }
-            ?: models.firstOrNull { it.enabled }?.id
-            ?: "gemini_2_5_flash"
-
-        val fallbackList = p[Keys.FALLBACK_MODEL_IDS]
-            ?.split(",")
-            ?.map { it.trim() }
-            ?.filter { it.isNotBlank() }
-            ?: listOf("gemini_2_5_pro", "gemini_2_5_flash_lite", "gemini_2_0_flash")
-
         val lite = p[Keys.LITE_MODE_ENABLED] ?: true
         val animQuality = p[Keys.ANIMATION_QUALITY]?.let { AnimationQuality.fromId(it) }
             ?: if (lite) AnimationQuality.LOW else AnimationQuality.BALANCED
@@ -153,13 +134,9 @@ class UserPreferencesRepository(private val context: Context) {
             externalTtsUrl = p[Keys.EXTERNAL_TTS_URL] ?: "",
             aiNaturalVoiceEnabled = p[Keys.AI_NATURAL_VOICE_ENABLED] ?: true,
             geminiVoicePersona = p[Keys.GEMINI_VOICE_PERSONA] ?: "Aoede",
-            aiProviderMode = AiProviderMode.fromId(p[Keys.AI_PROVIDER_MODE] ?: AiProviderMode.AUTO.id),
-            activeModelId = activeModelId,
             activeCredentialId = p[Keys.ACTIVE_CREDENTIAL_ID].orEmpty(),
-            aiModels = models,
-            fallbackModelIds = fallbackList,
-            requestTimeoutSeconds = (p[Keys.REQUEST_TIMEOUT_SEC] ?: 25).coerceIn(8, 120),
-            maxRetries = (p[Keys.MAX_RETRIES] ?: 2).coerceIn(0, 5),
+            activeDiscoveredModelName = p[Keys.ACTIVE_DISCOVERED_MODEL_NAME].orEmpty(),
+            requestTimeoutSeconds = (p[Keys.REQUEST_TIMEOUT_SEC] ?: 60).coerceIn(15, 120),
             speedMode = SpeedMode.fromId(p[Keys.SPEED_MODE] ?: "medium"),
             masterPrompt = p[Keys.MASTER_PROMPT] ?: "",
             aiTemperature = (p[Keys.AI_TEMP] ?: 0.65f).coerceIn(0f, 1.5f),
@@ -175,7 +152,7 @@ class UserPreferencesRepository(private val context: Context) {
 
     /**
      * Migrates any legacy plaintext API keys from DataStore into Keystore-encrypted SecureCredentialStore
-     * and deletes the plaintext DataStore preference.
+     * and cleans deprecated model selection keys from DataStore.
      */
     suspend fun migrateLegacyPlaintextKeysIfPresent(): List<StoredApiCredential> {
         var migrated = false
@@ -187,19 +164,18 @@ class UserPreferencesRepository(private val context: Context) {
                     for (i in 0 until arr.length()) {
                         val k = arr.optString(i).trim()
                         if (k.isNotBlank()) {
-                            credentialStore.upsertCredential(
-                                StoredApiCredential(
-                                    label = "Migrated Gemini Key #${i + 1}",
-                                    providerType = AiProviderType.GEMINI_DIRECT,
-                                    apiKey = k
-                                )
-                            )
+                            credentialStore.saveSingleGeminiKey(k)
                             migrated = true
+                            break
                         }
                     }
                 }
                 prefs.remove(Keys.LEGACY_GEMINI_API_KEYS_JSON)
             }
+            prefs.remove(Keys.LEGACY_AI_PROVIDER_MODE)
+            prefs.remove(Keys.LEGACY_ACTIVE_MODEL_ID)
+            prefs.remove(Keys.LEGACY_AI_MODELS_JSON)
+            prefs.remove(Keys.LEGACY_FALLBACK_MODEL_IDS)
         }
         val list = credentialStore.loadCredentials()
         if (migrated && list.isNotEmpty()) {
@@ -208,46 +184,29 @@ class UserPreferencesRepository(private val context: Context) {
         return list
     }
 
+    fun getPrimaryGeminiKey(): String? = credentialStore.getPrimaryGeminiKey()
+
     fun getEncryptedCredentials(): List<StoredApiCredential> = credentialStore.loadCredentials()
 
-    fun saveEncryptedCredential(entry: StoredApiCredential): List<StoredApiCredential> =
-        credentialStore.upsertCredential(entry)
+    fun saveSingleGeminiKey(
+        rawKey: String,
+        summary: String = "Pending verification",
+        healthy: Boolean? = null
+    ): List<StoredApiCredential> = credentialStore.saveSingleGeminiKey(rawKey, summary, healthy)
 
     fun saveAllEncryptedCredentials(list: List<StoredApiCredential>) =
         credentialStore.saveCredentials(list)
 
-    fun removeEncryptedCredential(credentialId: String): List<StoredApiCredential> =
-        credentialStore.removeCredential(credentialId)
+    fun clearEncryptedCredentials() {
+        credentialStore.clearAll()
+    }
 
     suspend fun setActiveCredentialId(id: String) {
         context.jarvisPrefsDataStore.edit { it[Keys.ACTIVE_CREDENTIAL_ID] = id }
     }
 
-    suspend fun setActiveModelId(id: String) {
-        context.jarvisPrefsDataStore.edit { it[Keys.ACTIVE_MODEL_ID] = id }
-    }
-
-    suspend fun saveAiModels(models: List<AiModelProfile>) {
-        context.jarvisPrefsDataStore.edit {
-            it[Keys.AI_MODELS_JSON] = AiModelCatalog.encodeModelsJson(models)
-        }
-    }
-
-    suspend fun setFallbackModelIds(ids: List<String>) {
-        context.jarvisPrefsDataStore.edit {
-            it[Keys.FALLBACK_MODEL_IDS] = ids.joinToString(",")
-        }
-    }
-
-    suspend fun setTimeoutAndRetries(timeoutSeconds: Int, retries: Int) {
-        context.jarvisPrefsDataStore.edit {
-            it[Keys.REQUEST_TIMEOUT_SEC] = timeoutSeconds.coerceIn(8, 120)
-            it[Keys.MAX_RETRIES] = retries.coerceIn(0, 5)
-        }
-    }
-
-    suspend fun setAiProviderMode(mode: AiProviderMode) {
-        context.jarvisPrefsDataStore.edit { it[Keys.AI_PROVIDER_MODE] = mode.id }
+    suspend fun setActiveDiscoveredModelName(displayName: String) {
+        context.jarvisPrefsDataStore.edit { it[Keys.ACTIVE_DISCOVERED_MODEL_NAME] = displayName.trim() }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {

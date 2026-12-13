@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,20 +26,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,28 +55,35 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.ai.getAppCheckDiagnosticStatus
 import com.example.data.local.JarvisUserPreferences
+import com.example.data.local.ReminderEntity
 import com.example.model.AccentPreset
 import com.example.model.AnimationQuality
 import com.example.model.AssistantLanguage
 import com.example.model.AssistantPersonality
 import com.example.model.ThemeMode
+import com.example.services.JarvisTaskNotifier
 import com.example.ui.components.V3SectionHeader
 import com.example.ui.components.V3StatusPill
 import com.example.ui.components.V3SurfaceCard
 import com.example.ui.theme.LocalJarvisPalette
+import com.example.viewmodel.KeyConnectionStatus
 import com.example.viewmodel.ModelManagerUiState
 import com.example.voice.FemaleVoiceUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,8 +91,14 @@ fun SettingsCenterScreen(
     prefs: JarvisUserPreferences,
     voiceState: FemaleVoiceUiState,
     modelState: ModelManagerUiState,
+    reminders: List<ReminderEntity> = emptyList(),
     isFloatingActive: Boolean,
     accessibilityEnabled: Boolean,
+    onSaveGeminiKey: (String) -> Unit = {},
+    onRetryGeminiConnection: () -> Unit = {},
+    onRemoveKeyAndClearAll: () -> Unit = {},
+    onScheduleReminder: (title: String, message: String, delayMinutes: Int) -> Unit = { _, _, _ -> },
+    onDeleteReminder: (Long) -> Unit = {},
     onSetUserName: (String) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAccentPreset: (AccentPreset) -> Unit,
@@ -87,7 +113,6 @@ fun SettingsCenterScreen(
     onRefreshVoices: () -> Unit,
     onInstallVoiceData: () -> Unit,
     onOpenTtsSettings: () -> Unit,
-    onOpenModelManager: () -> Unit,
     onOpenDeviceAssistant: () -> Unit,
     onToggleFloatingOrb: () -> Unit,
     onSetConfirmActions: (Boolean) -> Unit,
@@ -99,10 +124,24 @@ fun SettingsCenterScreen(
     onResetAll: () -> Unit
 ) {
     val palette = LocalJarvisPalette.current
+    val context = LocalContext.current
     var search by remember { mutableStateOf("") }
     var nameInput by remember(prefs.userName) { mutableStateOf(prefs.userName) }
     var extTtsInput by remember(prefs.externalTtsUrl) { mutableStateOf(prefs.externalTtsUrl) }
+    var geminiKeyInput by remember { mutableStateOf("") }
+    var reminderTitle by remember { mutableStateOf("") }
+    var reminderDelayMin by remember { mutableIntStateOf(5) }
     var showDiagnostics by remember { mutableStateOf(false) }
+
+    var hasNotifPerm by remember { mutableStateOf(JarvisTaskNotifier.hasNotificationPermission(context)) }
+    var notifDeniedHint by remember { mutableStateOf(false) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPerm = granted
+        notifDeniedHint = !granted
+    }
 
     fun matches(vararg keywords: String): Boolean =
         search.isBlank() || keywords.any { it.contains(search, ignoreCase = true) }
@@ -117,7 +156,7 @@ fun SettingsCenterScreen(
         ) {
             item {
                 Text("Settings", style = MaterialTheme.typography.headlineSmall, color = palette.textPrimary)
-                Text("Personalization, Female Voice, AI Models, Privacy & Diagnostics", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                Text("Gemini API Key, Notifications, Reminders, Voice & Privacy", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = search,
@@ -130,7 +169,264 @@ fun SettingsCenterScreen(
                 )
             }
 
-            // 1. Appearance & Profile
+            // 1. Primary Gemini API Key Setup (ONLY setup step required)
+            if (matches("api", "key", "gemini", "connect", "remove")) {
+                item(key = "settings_gemini_key_card") {
+                    val statusColor = when (modelState.connectionStatus) {
+                        KeyConnectionStatus.CONNECTED -> palette.accent
+                        KeyConnectionStatus.CONNECTING -> palette.accentCyan
+                        KeyConnectionStatus.ERROR -> palette.danger
+                        KeyConnectionStatus.NO_KEY -> palette.warning
+                    }
+                    val statusLabel = when (modelState.connectionStatus) {
+                        KeyConnectionStatus.CONNECTED -> modelState.activeModelDisplayName.ifBlank { "Connected" }
+                        KeyConnectionStatus.CONNECTING -> "Connecting..."
+                        KeyConnectionStatus.ERROR -> "Error"
+                        KeyConnectionStatus.NO_KEY -> "Not Connected"
+                    }
+
+                    V3SurfaceCard(elevated = true, accentBorder = true) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.Key, contentDescription = null, tint = palette.accent)
+                                V3SectionHeader(title = "Gemini API Key")
+                            }
+                            V3StatusPill(label = statusLabel, color = statusColor)
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Paste your Google Gemini API key. Jarvis validates it, picks the newest free Gemini model automatically, and encrypts it with Android Keystore.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+
+                        if (modelState.hasKey && modelState.maskedKey.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "Encrypted key: ${modelState.maskedKey}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textPrimary
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = geminiKeyInput,
+                            onValueChange = { geminiKeyInput = it },
+                            label = { Text(if (modelState.hasKey) "Update Gemini API Key" else "Enter Gemini API Key") },
+                            placeholder = { Text("AQ.... or AIza...") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth().testTag("settings_gemini_key_input"),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    val clean = geminiKeyInput.trim()
+                                    if (clean.isNotBlank()) {
+                                        onSaveGeminiKey(clean)
+                                        geminiKeyInput = ""
+                                    }
+                                },
+                                enabled = geminiKeyInput.trim().isNotBlank() && !modelState.isValidating,
+                                modifier = Modifier.weight(1f).testTag("settings_gemini_key_save_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                            ) {
+                                if (modelState.isValidating) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccent)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Connecting...")
+                                } else {
+                                    Text("Save & Connect")
+                                }
+                            }
+
+                            if (modelState.hasKey) {
+                                OutlinedButton(
+                                    onClick = onRetryGeminiConnection,
+                                    enabled = !modelState.isValidating,
+                                    modifier = Modifier.testTag("settings_retry_connection_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Retry")
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = modelState.statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when (modelState.connectionStatus) {
+                                KeyConnectionStatus.CONNECTED -> palette.accent
+                                KeyConnectionStatus.ERROR -> palette.danger
+                                else -> palette.textSecondary
+                            }
+                        )
+
+                        if (modelState.hasKey) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onRemoveKeyAndClearAll,
+                                modifier = Modifier.fillMaxWidth().testTag("settings_remove_key_btn")
+                            ) {
+                                Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Remove Key", color = palette.danger)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Real-Time Notifications & Reminders
+            if (matches("notification", "notifications", "reminder", "reminders", "alert", "alarm")) {
+                item(key = "settings_notifications_reminders_card") {
+                    V3SurfaceCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = palette.accentCyan)
+                                V3SectionHeader(title = "Notifications & Reminders")
+                            }
+                            V3StatusPill(
+                                label = if (hasNotifPerm) "Enabled" else "Off",
+                                color = if (hasNotifPerm) palette.accent else palette.warning
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Jarvis shows heads-up notifications only when a reply finishes in the background or a reminder triggers.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+
+                        if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                    modifier = Modifier.testTag("settings_enable_notifications_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                ) {
+                                    Text("Enable Notifications")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Text("App Settings")
+                                }
+                            }
+                            if (notifDeniedHint) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Notifications are optional — the app still works. To turn them on later, open Android Settings -> Apps -> Jarvis -> Notifications.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.warning,
+                                    modifier = Modifier.testTag("settings_notif_denied_hint")
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Text("Quick Reminder", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = reminderTitle,
+                            onValueChange = { reminderTitle = it },
+                            label = { Text("What should Jarvis remind you about?") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_reminder_title_input"),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(1, 5, 15, 30, 60).forEach { mins ->
+                                FilterChip(
+                                    selected = reminderDelayMin == mins,
+                                    onClick = { reminderDelayMin = mins },
+                                    label = { Text("${mins}m") }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = {
+                                val title = reminderTitle.trim().ifBlank { "Jarvis Reminder" }
+                                onScheduleReminder(title, title, reminderDelayMin)
+                                reminderTitle = ""
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_set_reminder_btn"),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accentCyan, contentColor = palette.onAccent)
+                        ) {
+                            Icon(Icons.Rounded.Alarm, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Set Reminder (${reminderDelayMin}m)")
+                        }
+
+                        if (reminders.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            reminders.take(5).forEach { item ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (item.isCompleted) palette.textMuted else palette.textPrimary
+                                        )
+                                        Text(
+                                            text = if (item.isCompleted) "Delivered" else "Scheduled for ${formatReminderTime(item.triggerAtMs)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.textSecondary
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteReminder(item.id) }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete reminder", tint = palette.danger)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Appearance & Performance
             if (matches("appearance", "theme", "dark", "light", "accent", "orb", "animation", "lite", "compact", "name")) {
                 item {
                     V3SurfaceCard {
@@ -223,7 +519,7 @@ fun SettingsCenterScreen(
                 }
             }
 
-            // 2. AI Natural Voice & Language
+            // 4. AI Natural Voice & Language
             if (matches("voice", "natural", "ai", "persona", "aoede", "kore", "female", "tts", "bengali", "hindi", "english", "language", "pitch", "speed", "volume", "personality")) {
                 item {
                     V3SurfaceCard {
@@ -248,7 +544,7 @@ fun SettingsCenterScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Gemini AI Natural Voice", color = palette.textPrimary)
                                 Text(
-                                    text = "Human-like neural voice via your Gemini API key (offline device TTS fallback)",
+                                    text = "Uses discovered neural voice when available, with Android Neural TTS fallback",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.textSecondary
                                 )
@@ -373,34 +669,7 @@ fun SettingsCenterScreen(
                 }
             }
 
-            // 3. AI Models & Keys Link
-            if (matches("ai", "model", "api", "key", "gemini", "openrouter", "endpoint", "firebase")) {
-                item {
-                    val activeModel = prefs.aiModels.firstOrNull { it.id == prefs.activeModelId }
-                    V3SurfaceCard(accentBorder = true, onClick = onOpenModelManager, modifier = Modifier.testTag("settings_open_models")) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.accent)
-                                Column {
-                                    Text("AI Models & API Key Manager", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                                    Text(
-                                        text = "${activeModel?.displayName ?: "Default"} • ${modelState.credentials.size} encrypted key(s)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.textSecondary
-                                    )
-                                }
-                            }
-                            V3StatusPill(label = "Manage", color = palette.accent)
-                        }
-                    }
-                }
-            }
-
-            // 4. Device Assistant & Accessibility
+            // 5. Device Assistant & Accessibility
             if (matches("device", "accessibility", "floating", "overlay", "permissions", "restricted")) {
                 item {
                     V3SurfaceCard {
@@ -433,7 +702,7 @@ fun SettingsCenterScreen(
                 }
             }
 
-            // 5. Privacy & Memory
+            // 6. Privacy & Memory
             if (matches("privacy", "history", "memory", "export", "delete", "clear", "reset")) {
                 item {
                     V3SurfaceCard {
@@ -476,7 +745,7 @@ fun SettingsCenterScreen(
                 }
             }
 
-            // 6. General, About & Diagnostics
+            // 7. General, About & Diagnostics
             if (matches("about", "general", "version", "diagnostics", "bug", "audit")) {
                 item {
                     V3SurfaceCard {
@@ -486,7 +755,7 @@ fun SettingsCenterScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "JARVIS AI V3.0 (Build ${BuildConfig.VERSION_NAME}) • Total AI Requests: ${prefs.totalRequests}",
+                            text = "JARVIS V${BuildConfig.VERSION_NAME} • Total AI Requests: ${prefs.totalRequests}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textPrimary
                         )
@@ -497,17 +766,16 @@ fun SettingsCenterScreen(
                         ) {
                             Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (showDiagnostics) "Hide Live Diagnostics" else "Show Live Diagnostics & Bug Fixes")
+                            Text(if (showDiagnostics) "Hide Diagnostics" else "Show Diagnostics")
                         }
                         if (showDiagnostics) {
-                            val appCheck = remember { getAppCheckDiagnosticStatus() }
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = "• App Check: ${appCheck.providerMode} (${appCheck.summary})\n" +
-                                    "• Credential Vault: Keystore AES-256-GCM active (${modelState.credentials.size} keys)\n" +
-                                    "• Voice Engine: ${voiceState.availableVoices.size} voices loaded, Warning=${voiceState.voiceAvailabilityWarning ?: "None"}\n" +
-                                    "• Chat Sessions: Strictly scoped by sessionId, cancellation enabled\n" +
-                                    "• Web Inspect: Safe JSONTokener decoding active",
+                                text = "• Key Vault: Android Keystore AES-256-GCM (${if (modelState.hasKey) "1 key stored" else "No key"})\n" +
+                                    "• Auto Model: ${modelState.activeModelDisplayName.ifBlank { "Pending key verification" }}\n" +
+                                    "• Notifications: ${if (hasNotifPerm) "Granted (High Importance)" else "Denied (non-blocking)"}\n" +
+                                    "• Voice Engine: ${voiceState.availableVoices.size} voices loaded\n" +
+                                    "• Chat History: Session-scoped with 60s request timeout",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary
                             )
@@ -518,3 +786,6 @@ fun SettingsCenterScreen(
         }
     }
 }
+
+private fun formatReminderTime(ts: Long): String =
+    SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(ts))

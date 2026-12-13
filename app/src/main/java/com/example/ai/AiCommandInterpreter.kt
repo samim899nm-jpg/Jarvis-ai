@@ -6,8 +6,8 @@ import com.example.model.AllowlistedActionId
 import com.example.model.StructuredAction
 
 /**
- * Single AI command-interpretation contract.
- * Currently backed by [SampleAiCommandInterpreter] because Firebase AI Logic was not enabled.
+ * Local allowlisted device command interpreter.
+ * Matches explicit Android system actions locally while delegating natural language chat to Gemini.
  */
 interface AiCommandInterpreter {
     suspend fun interpretCommand(input: String): AiInterpretationResult
@@ -17,7 +17,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
 
     companion object {
         const val SAMPLE_NOTICE =
-            "Sample AI Mode: Cloud natural-language reasoning requires Firebase AI Logic. Showing sample intent preview + real allowlisted local execution."
+            "Local Command Matcher: Cloud reasoning uses your Google Gemini API key. Matched allowlisted Android actions execute locally."
     }
 
     override suspend fun interpretCommand(input: String): AiInterpretationResult {

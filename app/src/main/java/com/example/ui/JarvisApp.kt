@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -67,8 +66,8 @@ import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.SettingsCenterScreen
 import com.example.ui.screens.ToolsCenterScreen
 import com.example.ui.screens.VisionWorkspaceScreen
-import com.example.ui.screens.WebWorkspaceScreen
 import com.example.ui.screens.VoiceAssistantScreen
+import com.example.ui.screens.WebWorkspaceScreen
 import com.example.ui.theme.LocalJarvisPalette
 import com.example.viewmodel.JarvisViewModel
 
@@ -113,6 +112,9 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     val liveAudioLevel by viewModel.liveAudioLevel.collectAsStateWithLifecycle()
     val modelState by viewModel.modelManager.state.collectAsStateWithLifecycle()
     val chatState by viewModel.chatController.state.collectAsStateWithLifecycle()
+    val chatDraft by viewModel.chatDraft.collectAsStateWithLifecycle()
+    val openChatSignal by viewModel.openChatSignal.collectAsStateWithLifecycle()
+    val reminders by viewModel.reminders.collectAsStateWithLifecycle()
     val sessions by viewModel.chatController.sessions.collectAsStateWithLifecycle()
     val activeMessages by viewModel.chatController.activeMessages.collectAsStateWithLifecycle()
     val projectFiles by viewModel.codingController.projectFiles.collectAsStateWithLifecycle()
@@ -121,7 +123,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     val recentLogs by viewModel.recentLogs.collectAsStateWithLifecycle()
     val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
 
-    val hasConfiguredApiKey = modelState.credentials.any { it.enabled && it.apiKey.isNotBlank() }
+    val hasConfiguredApiKey = modelState.hasKey
 
     if (!prefs.onboardingCompleted) {
         Box(
@@ -135,13 +137,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 onSetName = { viewModel.setUserName(it) },
                 onPreviewVoice = { viewModel.previewVoice() },
                 onComplete = { viewModel.setOnboardingCompleted(true) },
-                onSaveApiKey = { provider, key ->
-                    viewModel.modelManager.addOrUpdateCredential(
-                        label = "${provider.label} Key",
-                        providerType = provider,
-                        apiKey = key
-                    )
-                }
+                onSaveGeminiKey = { key -> viewModel.modelManager.saveAndValidateGeminiKey(key) }
             )
         }
         return
@@ -160,6 +156,13 @@ fun JarvisApp(viewModel: JarvisViewModel) {
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    // Open target conversation automatically when tapping a background reply or reminder notification
+    LaunchedEffect(openChatSignal) {
+        if (openChatSignal > 0L) {
+            navigateTopLevel(ROUTE_CHAT)
         }
     }
 
@@ -346,6 +349,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 sessions = sessions,
                                 orbState = orbState,
                                 audioLevel = liveAudioLevel,
+                                draftText = chatDraft,
+                                onDraftChanged = { viewModel.updateChatDraft(it) },
                                 onSend = { prompt, bmp, attachLabel, attachText ->
                                     viewModel.handleUnifiedUserInput(
                                         rawText = prompt,
@@ -356,6 +361,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                     )
                                 },
                                 onStopGeneration = { viewModel.chatController.stopGeneration() },
+                                onRetry = { viewModel.chatController.retryLastFailedMessage() },
+                                onDismissError = { viewModel.chatController.dismissErrorBanner() },
                                 onRegenerate = { viewModel.chatController.regenerateLastResponse() },
                                 onEditAndResend = { msg, edited ->
                                     viewModel.chatController.editAndResendUserMessage(msg, edited)
@@ -371,7 +378,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onRenameSession = { id, title -> viewModel.chatController.renameSession(id, title) },
                                 onTogglePinSession = { s -> viewModel.chatController.togglePinSession(s) },
                                 onDeleteSession = { id -> viewModel.chatController.deleteSession(id) },
-                                onOpenModelManager = { navController.navigate(ROUTE_MODELS) },
+                                onOpenKeySetup = { navController.navigate(ROUTE_MODELS) },
                                 hasConfiguredApiKey = hasConfiguredApiKey
                             )
                         }
@@ -393,8 +400,14 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 prefs = prefs,
                                 voiceState = voiceState,
                                 modelState = modelState,
+                                reminders = reminders,
                                 isFloatingActive = overlayState.isRunning,
                                 accessibilityEnabled = deviceState.telemetry.accessibilityEnabled,
+                                onSaveGeminiKey = { viewModel.modelManager.saveAndValidateGeminiKey(it) },
+                                onRetryGeminiConnection = { viewModel.modelManager.retryConnection() },
+                                onRemoveKeyAndClearAll = { viewModel.removeKeyAndClearAll() },
+                                onScheduleReminder = { title, msg, mins -> viewModel.scheduleReminder(title, msg, mins) },
+                                onDeleteReminder = { viewModel.deleteReminder(it) },
                                 onSetUserName = { viewModel.setUserName(it) },
                                 onSetThemeMode = { viewModel.setThemeMode(it) },
                                 onSetAccentPreset = { viewModel.setAccentPreset(it) },
@@ -411,7 +424,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onRefreshVoices = { viewModel.refreshVoices() },
                                 onInstallVoiceData = { viewModel.openInstallTtsVoiceData() },
                                 onOpenTtsSettings = { viewModel.openTtsEngineSettings() },
-                                onOpenModelManager = { navController.navigate(ROUTE_MODELS) },
                                 onOpenDeviceAssistant = { navController.navigate(ROUTE_DEVICE) },
                                 onToggleFloatingOrb = { viewModel.toggleFloatingOverlay() },
                                 onSetConfirmActions = { viewModel.setConfirmSensitiveActions(it) },
@@ -428,28 +440,12 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                             ModelManagerScreen(
                                 prefs = prefs,
                                 modelState = modelState,
-                                onRunHealthCheck = { viewModel.modelManager.verifyActiveHealth() },
-                                onTestAllCredentials = { viewModel.modelManager.testAllCredentials() },
-                                onTestCredential = { cred -> viewModel.modelManager.testCredential(cred) },
-                                onSaveCredential = { label, provider, key, baseUrl, editId ->
-                                    viewModel.modelManager.addOrUpdateCredential(label, provider, key, baseUrl, editId)
-                                },
-                                onToggleCredentialEnabled = { id -> viewModel.modelManager.toggleCredentialEnabled(id) },
-                                onDeleteCredential = { id -> viewModel.modelManager.deleteCredential(id) },
-                                onSelectCredential = { id -> viewModel.modelManager.selectActiveCredential(id) },
-                                onSelectModel = { id -> viewModel.modelManager.selectActiveModel(id) },
-                                onToggleModelEnabled = { id -> viewModel.modelManager.toggleModelEnabled(id) },
-                                onToggleFallbackModel = { id -> viewModel.modelManager.toggleFallbackModel(id) },
-                                onSaveCustomModel = { name, slug, provider, vision, ctx, baseUrl, editId ->
-                                    viewModel.modelManager.saveCustomModel(name, slug, provider, vision, ctx, baseUrl, editId)
-                                },
-                                onDeleteModel = { id -> viewModel.modelManager.deleteModel(id) },
-                                onSetProviderMode = { viewModel.setAiProviderMode(it) },
+                                onQuickSaveGeminiKey = { viewModel.modelManager.saveAndValidateGeminiKey(it) },
+                                onRetryConnection = { viewModel.modelManager.retryConnection() },
+                                onRemoveKeyAndClearAll = { viewModel.removeKeyAndClearAll() },
                                 onSetSpeedMode = { viewModel.setSpeedMode(it) },
-                                onSetTimeoutAndRetries = { sec, retries -> viewModel.setTimeoutAndRetries(sec, retries) },
                                 onSetTemperatureAndTokens = { t, max -> viewModel.setTemperatureAndMaxTokens(t, max) },
                                 onSetMasterPrompt = { viewModel.setMasterPrompt(it) },
-                                onQuickSaveGeminiKey = { viewModel.modelManager.saveQuickGeminiKey(it) },
                                 onBack = { navController.popBackStack() }
                             )
                         }

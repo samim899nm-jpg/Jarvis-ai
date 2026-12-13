@@ -229,6 +229,8 @@ class FemaleVoiceManager(
     private val geminiTtsClient = GeminiNaturalTtsClient()
     @Volatile
     private var geminiApiKeys: List<String> = emptyList()
+    @Volatile
+    private var geminiTtsModelSlugs: List<String> = emptyList()
     private var geminiKeyCursor: Int = 0
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
@@ -244,10 +246,16 @@ class FemaleVoiceManager(
     )
     val state: StateFlow<FemaleVoiceUiState> = _state.asStateFlow()
 
-    fun setGeminiVoiceConfig(apiKeys: List<String>, enabled: Boolean, personaName: String) {
+    fun setGeminiVoiceConfig(
+        apiKeys: List<String>,
+        ttsModelSlugs: List<String> = emptyList(),
+        enabled: Boolean,
+        personaName: String
+    ) {
         geminiApiKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }
+        geminiTtsModelSlugs = ttsModelSlugs.map { it.trim() }.filter { it.isNotBlank() }
         val resolvedPersona = GeminiVoicePersona.fromName(personaName).voiceName
-        val engineLabel = if (enabled && geminiApiKeys.isNotEmpty()) {
+        val engineLabel = if (enabled && geminiApiKeys.isNotEmpty() && geminiTtsModelSlugs.isNotEmpty()) {
             "Gemini AI ($resolvedPersona)"
         } else {
             "Android Neural TTS"
@@ -448,12 +456,13 @@ class FemaleVoiceManager(
             tts?.stop()
         }
 
-        // Priority 1: Gemini AI Natural Neural Voice (if Gemini API key exists & enabled)
+        // Priority 1: Gemini AI Natural Neural Voice (when key + discovered >=3.0 TTS model available)
         val keys = geminiApiKeys
-        if (_state.value.aiNaturalVoiceEnabled && keys.isNotEmpty()) {
+        val ttsModels = geminiTtsModelSlugs
+        if (_state.value.aiNaturalVoiceEnabled && keys.isNotEmpty() && ttsModels.isNotEmpty()) {
             val persona = _state.value.geminiVoicePersona
             playbackJob = scope.launch {
-                val playedViaGemini = speakWithGeminiNaturalVoice(clean, keys, persona)
+                val playedViaGemini = speakWithGeminiNaturalVoice(clean, keys, ttsModels, persona)
                 if (!playedViaGemini && isActive) {
                     speakViaDeviceTtsInternal(clean)
                 }
@@ -470,10 +479,11 @@ class FemaleVoiceManager(
     private suspend fun speakWithGeminiNaturalVoice(
         cleanText: String,
         keys: List<String>,
+        ttsModels: List<String>,
         persona: String
     ): Boolean {
         val chunks = SpeechCleaner.splitNaturalChunks(cleanText, maxChunkChars = 340)
-        if (chunks.isEmpty()) return false
+        if (chunks.isEmpty() || ttsModels.isEmpty()) return false
 
         _state.value = _state.value.copy(
             isAiVoiceActive = true,
@@ -484,6 +494,7 @@ class FemaleVoiceManager(
         var nextDeferred = scope.async(Dispatchers.IO) {
             geminiTtsClient.synthesizePcm(
                 apiKeys = keys,
+                ttsModelSlugs = ttsModels,
                 text = chunks.first(),
                 voiceName = persona,
                 startKeyIndex = geminiKeyCursor
@@ -508,6 +519,7 @@ class FemaleVoiceManager(
                 scope.async(Dispatchers.IO) {
                     geminiTtsClient.synthesizePcm(
                         apiKeys = keys,
+                        ttsModelSlugs = ttsModels,
                         text = chunks[index + 1],
                         voiceName = persona,
                         startKeyIndex = geminiKeyCursor

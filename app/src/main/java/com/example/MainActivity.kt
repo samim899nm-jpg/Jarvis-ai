@@ -8,7 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ai.configureAppCheck
+import com.example.services.JarvisTaskNotifier
 import com.example.services.JarvisVoiceForegroundService
 import com.example.ui.JarvisApp
 import com.example.ui.theme.JarvisV3Theme
@@ -21,9 +21,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        configureAppCheck(this, intent)
+        JarvisTaskNotifier.ensureChannel(this)
         enableEdgeToEdge()
-        handleVoiceTriggerIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             val prefs by viewModel.userPrefs.collectAsStateWithLifecycle()
@@ -36,15 +36,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        viewModel.setAppInForeground(false)
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleVoiceTriggerIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleVoiceTriggerIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(JarvisVoiceForegroundService.EXTRA_VOICE_TRIGGER, false) == true) {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(JarvisVoiceForegroundService.EXTRA_VOICE_TRIGGER, false)) {
             viewModel.startVoiceListening()
+        }
+        val openChat = intent.getBooleanExtra(JarvisTaskNotifier.EXTRA_OPEN_CHAT, false)
+        val sessionId = intent.getLongExtra(JarvisTaskNotifier.EXTRA_SESSION_ID, 0L)
+        if (openChat || sessionId > 0L) {
+            viewModel.openConversationFromNotification(sessionId)
         }
     }
 }

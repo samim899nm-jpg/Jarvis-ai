@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,22 +52,27 @@ fun OnboardingScreen(
     onSetName: (String) -> Unit,
     onPreviewVoice: () -> Unit,
     onComplete: () -> Unit,
-    onSaveApiKey: (AiProviderType, String) -> Unit = { _, _ -> }
+    onSaveGeminiKey: (String) -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     var name by remember { mutableStateOf(initialName) }
     var apiKey by remember { mutableStateOf("") }
-    var selectedProvider by remember { mutableStateOf(AiProviderType.GEMINI_DIRECT) }
     var permNote by remember { mutableStateOf("") }
 
     val permsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         val micOk = results[Manifest.permission.RECORD_AUDIO] == true
-        permNote = if (micOk) {
-            "Microphone enabled. You are ready for voice mode."
+        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            results[Manifest.permission.POST_NOTIFICATIONS] == true
         } else {
-            "You can grant microphone permission anytime from Voice Mode."
+            true
+        }
+        permNote = when {
+            micOk && notifOk -> "Microphone and notifications enabled."
+            micOk -> "Microphone enabled. You can enable notifications in Settings anytime."
+            notifOk -> "Notifications enabled. You can enable microphone from Voice Mode."
+            else -> "Permissions skipped — the app still works, and you can grant them in Settings anytime."
         }
     }
 
@@ -101,7 +105,7 @@ fun OnboardingScreen(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Your voice-first personal AI assistant with real audio reactivity, multi-provider Gemini & OpenRouter support, and Android device control.",
+                text = "Your personal Google Gemini AI assistant with automatic latest model connection, natural voice, heads-up notifications, and device control.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center
@@ -150,36 +154,33 @@ fun OnboardingScreen(
             }
 
             V3SurfaceCard(elevated = true, accentBorder = apiKey.isNotBlank()) {
-                val detectedLabel = AiProviderType.detectFromApiKey(apiKey)?.label ?: "Google Gemini API"
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Key, contentDescription = null, tint = palette.accent)
-                    Text("Gemini API Key (Only This Needed)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                    Text("Google Gemini API Key", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Paste your latest Gemini API key (AIza...). Latest Gemini 2.5 models work automatically across Chat, Voice, Code, Vision & Web — no model setup needed.",
+                    text = "Only a Gemini API key is needed. Jarvis automatically discovers and connects to the newest free Gemini model for you.",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = apiKey,
-                    onValueChange = { raw ->
-                        apiKey = raw
-                        selectedProvider = AiProviderType.detectFromApiKey(raw) ?: AiProviderType.GEMINI_DIRECT
-                    },
+                    onValueChange = { apiKey = it },
                     label = { Text("Paste Gemini API Key") },
-                    placeholder = { Text("AIzaSy...") },
+                    placeholder = { Text("AQ.... or AIza...") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("onboarding_api_key_input"),
                     shape = RoundedCornerShape(14.dp)
                 )
-                if (apiKey.isNotBlank()) {
+                if (apiKey.trim().isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
+                    val validShape = AiProviderType.isLikelyGeminiApiKey(apiKey)
                     Text(
-                        text = "Auto-detected: $detectedLabel • Ready",
+                        text = if (validShape) "Key ready — will connect automatically" else "Paste your complete Google Gemini API key",
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent
+                        color = if (validShape) palette.accent else palette.warning
                     )
                 }
             }
@@ -189,7 +190,7 @@ fun OnboardingScreen(
                     onSetName(name)
                     val cleanKey = apiKey.trim()
                     if (cleanKey.isNotBlank()) {
-                        onSaveApiKey(selectedProvider, cleanKey)
+                        onSaveGeminiKey(cleanKey)
                     }
                     onComplete()
                 },
@@ -197,7 +198,7 @@ fun OnboardingScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Text(if (apiKey.isNotBlank()) "Save Key & Get Started" else "Get Started")
+                Text(if (apiKey.trim().isNotBlank()) "Save Key & Get Started" else "Get Started")
             }
         }
     }

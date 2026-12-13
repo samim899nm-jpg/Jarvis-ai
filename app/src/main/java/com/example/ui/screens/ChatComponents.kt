@@ -94,6 +94,7 @@ fun ChatMessageCard(
     onEditUser: (ConversationMessageEntity) -> Unit,
     onDelete: (ConversationMessageEntity) -> Unit,
     onRegenerate: () -> Unit,
+    onRetry: () -> Unit = onRegenerate,
     onPreviewHtml: (String) -> Unit
 ) {
     val palette = LocalJarvisPalette.current
@@ -182,6 +183,17 @@ fun ChatMessageCard(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (msg.isError && !isUser) {
+                        TextButton(
+                            onClick = onRetry,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Retry", tint = palette.danger, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Retry", color = palette.danger, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
                     IconButton(
                         onClick = { clipboard.setText(AnnotatedString(msg.content)) },
                         modifier = Modifier.size(34.dp)
@@ -195,7 +207,7 @@ fun ChatMessageCard(
                         IconButton(onClick = { onShare(msg.content) }, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Rounded.Share, contentDescription = "Share", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                         }
-                        if (isLastAssistant) {
+                        if (isLastAssistant && !msg.isError) {
                             IconButton(onClick = onRegenerate, modifier = Modifier.size(34.dp)) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate", tint = palette.accent, modifier = Modifier.size(16.dp))
                             }

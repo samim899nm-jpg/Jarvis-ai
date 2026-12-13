@@ -71,24 +71,53 @@ class SecureCredentialStore(
         prefs.edit().putString(KEY_ENCRYPTED_BLOB, encrypted).apply()
     }
 
+    fun getPrimaryGeminiKey(): String? {
+        return loadCredentials()
+            .firstOrNull { it.enabled && it.apiKey.isNotBlank() }
+            ?.apiKey
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveSingleGeminiKey(
+        rawKey: String,
+        summary: String = "Pending verification",
+        healthy: Boolean? = null
+    ): List<StoredApiCredential> {
+        val cleanKey = rawKey.trim()
+        if (cleanKey.isBlank()) return loadCredentials()
+        val entry = StoredApiCredential(
+            id = "primary_gemini_key",
+            label = "Google Gemini API Key",
+            providerType = AiProviderType.GEMINI_DIRECT,
+            apiKey = cleanKey,
+            customBaseUrl = "",
+            enabled = true,
+            lastTestSummary = summary,
+            lastTestHealthy = healthy
+        )
+        val singleList = listOf(entry)
+        saveCredentials(singleList)
+        return singleList
+    }
+
     fun upsertCredential(entry: StoredApiCredential): List<StoredApiCredential> {
         val cleanKey = entry.apiKey.trim()
         if (cleanKey.isBlank()) return loadCredentials()
-        val current = loadCredentials().toMutableList()
-        val idx = current.indexOfFirst { it.id == entry.id || (it.providerType == entry.providerType && it.apiKey == cleanKey) }
-        val normalized = entry.copy(apiKey = cleanKey, label = entry.label.trim().ifBlank { entry.providerType.label })
-        if (idx >= 0) {
-            current[idx] = normalized
-        } else {
-            current.add(normalized)
-        }
-        saveCredentials(current)
-        return current
+        return saveSingleGeminiKey(
+            rawKey = cleanKey,
+            summary = entry.lastTestSummary,
+            healthy = entry.lastTestHealthy
+        )
     }
 
     fun removeCredential(credentialId: String): List<StoredApiCredential> {
         val updated = loadCredentials().filterNot { it.id == credentialId }
-        saveCredentials(updated)
+        if (updated.isEmpty()) {
+            clearAll()
+        } else {
+            saveCredentials(updated)
+        }
         return updated
     }
 
