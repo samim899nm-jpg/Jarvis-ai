@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Jarvis</string>
+    <string name="app_tagline">JARVIS AI V3.0</string>
+    <string name="accessibility_service_label">Jarvis Device Control Helper</string>
+    <string name="accessibility_service_description">Executes explicit user-triggered navigation, screen context reading (excluding passwords), tap, scroll, and code paste actions when requested via JARVIS Voice or Floating Orb.</string>
+    <string name="notification_listener_label">Jarvis Notification Reader</string>
+    <string name="ai_sample_notice">AI powered by configurable providers (Gemini, OpenRouter, Custom Endpoints, and Firebase AI Logic) with local Android device control.</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_voice">Voice</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_tools">Tools</string>
+    <string name="nav_settings">Settings</string>
+    <string name="command_hint">Message JARVIS or give a voice command</string>
+</resources>
