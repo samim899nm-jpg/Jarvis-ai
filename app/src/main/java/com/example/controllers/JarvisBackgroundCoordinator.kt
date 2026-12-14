@@ -458,15 +458,24 @@ class JarvisBackgroundCoordinator(
         if (sessionId != null && sessionId > 0L) {
             val convDao = db.conversationDao()
             runCatching {
-                convDao.upsertSession(
-                    ConversationSessionEntity(
-                        id = sessionId,
-                        title = rawCommand.trim().take(42).ifBlank { "Jarvis Assistant" },
-                        toolId = JarvisToolId.GENERAL_ASSISTANT.id,
-                        modelId = prefs.activeDiscoveredModelName.ifBlank { "Gemini Auto" },
-                        updatedAt = System.currentTimeMillis()
+                val modelId = prefs.activeDiscoveredModelName.ifBlank { "Gemini Auto" }
+                val existing = convDao.getSessionById(sessionId)
+                val autoTitle = rawCommand.trim().take(42).ifBlank { "Jarvis Assistant" }
+                if (existing == null) {
+                    convDao.upsertSession(
+                        ConversationSessionEntity(
+                            id = sessionId,
+                            title = autoTitle,
+                            toolId = JarvisToolId.GENERAL_ASSISTANT.id,
+                            modelId = modelId,
+                            updatedAt = System.currentTimeMillis()
+                        )
                     )
-                )
+                } else if (existing.title == "New Chat" && autoTitle.isNotBlank()) {
+                    convDao.updateTitleAndTouch(sessionId, autoTitle, modelId)
+                } else {
+                    convDao.touchSession(sessionId, modelId)
+                }
                 if (rawCommand.isNotBlank()) {
                     convDao.insert(
                         ConversationMessageEntity(

@@ -192,18 +192,17 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size) {
-        val targetIdx = messages.size + (if (chatState.isStreaming) 1 else 0)
-        if (targetIdx > 0) {
-            runCatching { listState.animateScrollToItem(targetIdx - 1) }
+    val hasStreamingBubble = chatState.isStreaming || chatState.isConnecting
+    LaunchedEffect(chatState.activeSessionId, messages.size, hasStreamingBubble) {
+        val totalItems = messages.size + (if (hasStreamingBubble) 1 else 0)
+        if (totalItems > 0) {
+            runCatching { listState.animateScrollToItem(totalItems) }
         }
     }
-    LaunchedEffect(chatState.isStreaming, chatState.streamingText.length) {
-        if (chatState.isStreaming) {
-            val targetIdx = messages.size
-            if (targetIdx >= 0) {
-                runCatching { listState.scrollToItem(targetIdx) }
-            }
+    LaunchedEffect(hasStreamingBubble, chatState.streamingText.length) {
+        if (hasStreamingBubble && chatState.streamingText.isNotEmpty()) {
+            val totalItems = messages.size + 1
+            runCatching { listState.scrollToItem(totalItems) }
         }
     }
 
@@ -386,7 +385,10 @@ fun ChatScreen(
                     }
                 }
 
-                itemsIndexed(messages, key = { _, m -> m.id }) { _, m ->
+                itemsIndexed(
+                    messages,
+                    key = { idx, m -> if (m.id != 0L) "msg_${m.id}" else "tmp_${m.timestamp}_$idx" }
+                ) { _, m ->
                     ChatMessageCard(
                         msg = m,
                         compactMode = prefs.compactChatMode,
@@ -446,6 +448,12 @@ fun ChatScreen(
                                 onPreviewHtml = {}
                             )
                         }
+                    }
+                }
+
+                if (messages.isNotEmpty() || chatState.isStreaming || chatState.isConnecting) {
+                    item(key = "chat_bottom_spacer") {
+                        Spacer(Modifier.height(4.dp))
                     }
                 }
             }

@@ -117,7 +117,7 @@ class JarvisViewModel(
     private var automationJob: Job? = null
 
     val userPrefs: StateFlow<JarvisUserPreferences> = prefsRepo.preferences
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JarvisUserPreferences())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, JarvisUserPreferences())
 
     val codingController = CodingStudioController(db.codingProjectDao(), viewModelScope)
 
@@ -541,6 +541,8 @@ class JarvisViewModel(
                 }
 
                 if (looksLikeOnScreenAutomationRequest(text)) {
+                    val activeSid = chatController.state.value.activeSessionId
+                    chatController.recordExternalUserTurn(text)
                     automationJob?.cancel()
                     automationJob = viewModelScope.launch {
                         val report = backgroundCoordinator.executePromptWithVisionContext(
@@ -548,8 +550,14 @@ class JarvisViewModel(
                             language = userPrefs.value.language,
                             includeScreenContext = true,
                             postNotification = !appInForeground,
-                            persistSessionId = chatController.state.value.activeSessionId,
+                            persistSessionId = null,
                             isAppForeground = appInForeground
+                        )
+                        chatController.recordExternalAssistantTurn(
+                            sessionId = activeSid,
+                            fallbackTitle = text,
+                            content = report.detail,
+                            isError = report.isError
                         )
                         if (report.needsAccessibilitySetup) {
                             _needsAccessibilitySetupBanner.value = true

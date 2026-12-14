@@ -108,11 +108,25 @@ interface ConversationDao {
     @Query("SELECT * FROM conversation_sessions ORDER BY isPinned DESC, updatedAt DESC")
     fun observeSessions(): Flow<List<ConversationSessionEntity>>
 
+    @Query("SELECT * FROM conversation_sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun getSessionById(sessionId: Long): ConversationSessionEntity?
+
+    @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getMostRecentSession(): ConversationSessionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSession(session: ConversationSessionEntity)
 
     @Query("UPDATE conversation_sessions SET title = :title, updatedAt = :updatedAt WHERE id = :sessionId")
     suspend fun renameSession(sessionId: Long, title: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE conversation_sessions SET title = :title, modelId = :modelId, updatedAt = :updatedAt WHERE id = :sessionId")
+    suspend fun updateTitleAndTouch(
+        sessionId: Long,
+        title: String,
+        modelId: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
 
     @Query("UPDATE conversation_sessions SET isPinned = :pinned WHERE id = :sessionId")
     suspend fun setSessionPinned(sessionId: Long, pinned: Boolean)
@@ -123,13 +137,13 @@ interface ConversationDao {
     @Query("DELETE FROM conversation_sessions WHERE id = :sessionId")
     suspend fun deleteSession(sessionId: Long)
 
-    @Query("SELECT * FROM conversation_messages ORDER BY timestamp ASC")
+    @Query("SELECT * FROM conversation_messages ORDER BY timestamp ASC, id ASC")
     fun observeAll(): Flow<List<ConversationMessageEntity>>
 
-    @Query("SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC")
+    @Query("SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC, id ASC")
     fun observeMessagesForSession(sessionId: Long): Flow<List<ConversationMessageEntity>>
 
-    @Query("SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC")
+    @Query("SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC, id ASC")
     suspend fun getMessagesSnapshot(sessionId: Long): List<ConversationMessageEntity>
 
     @Query("SELECT * FROM conversation_messages WHERE content LIKE '%' || :query || '%' ORDER BY timestamp DESC LIMIT 50")

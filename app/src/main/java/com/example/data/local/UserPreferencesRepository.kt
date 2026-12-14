@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.SpeedMode
@@ -16,6 +17,7 @@ import com.example.model.AssistantPersonality
 import com.example.model.ThemeMode
 import com.example.security.SecureCredentialStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 
@@ -124,6 +126,7 @@ class UserPreferencesRepository(private val context: Context) {
         val CONFIRM_PERSONAL_SHARE_ACTIONS = booleanPreferencesKey("rev8_confirm_personal_share_actions")
         val OVERLAY_X = intPreferencesKey("v3_overlay_x")
         val OVERLAY_Y = intPreferencesKey("v3_overlay_y")
+        val LAST_ACTIVE_SESSION_ID = longPreferencesKey("v4_last_active_session_id")
     }
 
     val preferences: Flow<JarvisUserPreferences> = context.jarvisPrefsDataStore.data.map { p ->
@@ -392,6 +395,18 @@ class UserPreferencesRepository(private val context: Context) {
 
     fun setFileAccessAcknowledged(acknowledged: Boolean) {
         credentialStore.setFileAccessAcknowledged(acknowledged)
+    }
+
+    suspend fun getLastActiveSessionId(): Long {
+        return runCatching {
+            context.jarvisPrefsDataStore.data.first()[Keys.LAST_ACTIVE_SESSION_ID] ?: 0L
+        }.getOrDefault(0L)
+    }
+
+    suspend fun setLastActiveSessionId(sessionId: Long) {
+        runCatching {
+            context.jarvisPrefsDataStore.edit { it[Keys.LAST_ACTIVE_SESSION_ID] = sessionId }
+        }
     }
 
     suspend fun saveOverlayPosition(x: Int, y: Int) {

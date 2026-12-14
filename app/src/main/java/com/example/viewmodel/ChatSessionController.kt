@@ -30,10 +30,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+private data class LocalChatItem(
+    val tempId: Long,
+    val persistedId: Long? = null,
+    val entity: ConversationMessageEntity
+)
 
 data class PendingChatRequest(
     val sessionId: Long,
@@ -41,7 +50,10 @@ data class PendingChatRequest(
     val prompt: String,
     val imageBitmap: Bitmap? = null,
     val attachmentLabel: String = "",
-    val attachmentTextContext: String = ""
+    val attachmentTextContext: String = "",
+    val localUserTempId: Long? = null,
+    val persistedUserId: Long? = null,
+    val persistJob: Job? = null
 )
 
 data class ChatRuntimeState(
@@ -85,16 +97,34 @@ class ChatSessionController(
     val state: StateFlow<ChatRuntimeState> = _state.asStateFlow()
 
     val sessions: StateFlow<List<ConversationSessionEntity>> = dao.observeSessions()
-        .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val _activeSessionIdFlow = MutableStateFlow(startSessionId)
+    private val _localMessages = MutableStateFlow<Map<Long, List<LocalChatItem>>>(emptyMap())
+    private val nextTempIdSeq = AtomicLong(-10L)
+    private val lastTimestampSeq = AtomicLong(0L)
+    private val hasUserInteractedWithSession = AtomicBoolean(false)
 
-    val activeMessages: StateFlow<List<ConversationMessageEntity>> = _activeSessionIdFlow
-        .flatMapLatest { sid -> dao.observeMessagesForSession(sid) }
-        .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val activeMessages: StateFlow<List<ConversationMessageEntity>> = combine(
+        _activeSessionIdFlow.flatMapLatest { sid -> dao.observeMessagesForSession(sid) },
+        _localMessages,
+        _activeSessionIdFlow
+    ) { roomMessages, localMap, sid ->
+        val roomIds = roomMessages.map { it.id }.toSet()
+        val pendingOrEphemeral = localMap[sid].orEmpty()
+            .filter { item -> item.persistedId == null || item.persistedId !in roomIds }
+            .map { it.entity }
+        if (pendingOrEphemeral.isEmpty()) {
+            roomMessages
+        } else {
+            (roomMessages + pendingOrEphemeral).sortedWith(
+                compareBy<ConversationMessageEntity> { it.timestamp }.thenBy { it.id }
+            )
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val allMessages: StateFlow<List<ConversationMessageEntity>> = dao.observeAll()
-        .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val requestQueue = ArrayDeque<PendingChatRequest>()
     private var lastFailedRequest: PendingChatRequest? = null
@@ -103,6 +133,38 @@ class ChatSessionController(
 
     init {
         onActiveSessionChanged(startSessionId)
+        scope.launch {
+            if (initialSessionId != null && initialSessionId > 0L) {
+                val existing = withContext(Dispatchers.IO) { dao.getSessionById(initialSessionId) }
+                if (existing != null) {
+                    _state.value = _state.value.copy(
+                        activeTool = JarvisToolId.fromId(existing.toolId),
+                        activeModelLabel = existing.modelId.ifBlank { _state.value.activeModelLabel }
+                    )
+                }
+            } else {
+                val restored = withContext(Dispatchers.IO) {
+                    val lastId = prefsRepo.getLastActiveSessionId()
+                    val byId = if (lastId > 0L) dao.getSessionById(lastId) else null
+                    if (byId != null) {
+                        val msgs = dao.getMessagesSnapshot(byId.id)
+                        if (msgs.isNotEmpty()) byId else (dao.getMostRecentSession() ?: byId)
+                    } else {
+                        dao.getMostRecentSession()
+                    }
+                }
+                if (restored != null && !hasUserInteractedWithSession.get()) {
+                    _activeSessionIdFlow.value = restored.id
+                    onActiveSessionChanged(restored.id)
+                    _state.value = _state.value.copy(
+                        activeSessionId = restored.id,
+                        activeTool = JarvisToolId.fromId(restored.toolId),
+                        activeModelLabel = restored.modelId.ifBlank { _state.value.activeModelLabel }
+                    )
+                    withContext(Dispatchers.IO) { prefsRepo.setLastActiveSessionId(restored.id) }
+                }
+            }
+        }
         scope.launch {
             modelManager.state.collect { mod ->
                 val label = when {
@@ -117,11 +179,76 @@ class ChatSessionController(
         }
     }
 
+    private fun nextTempId(): Long = nextTempIdSeq.decrementAndGet()
+
+    private fun nextMonotonicTimestamp(): Long {
+        while (true) {
+            val prev = lastTimestampSeq.get()
+            val candidate = maxOf(System.currentTimeMillis(), prev + 1L)
+            if (lastTimestampSeq.compareAndSet(prev, candidate)) return candidate
+        }
+    }
+
+    private fun addLocalMessage(sessionId: Long, entity: ConversationMessageEntity): LocalChatItem {
+        val tempId = nextTempId()
+        val item = LocalChatItem(
+            tempId = tempId,
+            persistedId = null,
+            entity = entity.copy(id = tempId)
+        )
+        val current = _localMessages.value.toMutableMap()
+        val list = current[sessionId].orEmpty().toMutableList()
+        list.add(item)
+        current[sessionId] = list
+        _localMessages.value = current
+        return item
+    }
+
+    private fun markLocalMessagePersisted(sessionId: Long, tempId: Long, rowId: Long) {
+        if (rowId <= 0L) return
+        val current = _localMessages.value.toMutableMap()
+        val list = current[sessionId] ?: return
+        var updated = false
+        val newList = list.map { item ->
+            if (item.tempId == tempId) {
+                updated = true
+                item.copy(persistedId = rowId)
+            } else {
+                item
+            }
+        }
+        if (updated) {
+            current[sessionId] = newList
+            _localMessages.value = current
+        }
+    }
+
+    private fun removeLocalMessageById(sessionId: Long, messageId: Long) {
+        val current = _localMessages.value.toMutableMap()
+        val list = current[sessionId] ?: return
+        val filtered = list.filterNot { it.tempId == messageId || it.persistedId == messageId || it.entity.id == messageId }
+        if (filtered.size != list.size) {
+            if (filtered.isEmpty()) current.remove(sessionId) else current[sessionId] = filtered
+            _localMessages.value = current
+        }
+    }
+
+    private fun removeLocalMessagesAfter(sessionId: Long, afterTimestamp: Long) {
+        val current = _localMessages.value.toMutableMap()
+        val list = current[sessionId] ?: return
+        val filtered = list.filterNot { it.entity.timestamp > afterTimestamp }
+        if (filtered.size != list.size) {
+            if (filtered.isEmpty()) current.remove(sessionId) else current[sessionId] = filtered
+            _localMessages.value = current
+        }
+    }
+
     fun createNewSession(tool: JarvisToolId = JarvisToolId.GENERAL_ASSISTANT) {
+        hasUserInteractedWithSession.set(true)
         stopGeneration()
         requestQueue.clear()
         lastFailedRequest = null
-        val id = System.currentTimeMillis()
+        val id = nextMonotonicTimestamp()
         _activeSessionIdFlow.value = id
         onActiveSessionChanged(id)
         val modelLabel = modelManager.state.value.activeModelDisplayName.ifBlank { "Gemini Auto" }
@@ -136,18 +263,23 @@ class ChatSessionController(
             activeModelLabel = modelLabel
         )
         scope.launch(Dispatchers.IO) {
-            dao.upsertSession(
-                ConversationSessionEntity(
-                    id = id,
-                    title = if (tool == JarvisToolId.GENERAL_ASSISTANT) "New Chat" else tool.title,
-                    toolId = tool.id,
-                    modelId = modelLabel
+            prefsRepo.setLastActiveSessionId(id)
+            val prefs = currentPrefs()
+            if (prefs.saveChatHistory && !prefs.privacyStrictMode) {
+                dao.upsertSession(
+                    ConversationSessionEntity(
+                        id = id,
+                        title = if (tool == JarvisToolId.GENERAL_ASSISTANT) "New Chat" else tool.title,
+                        toolId = tool.id,
+                        modelId = modelLabel
+                    )
                 )
-            )
+            }
         }
     }
 
     fun selectSession(session: ConversationSessionEntity) {
+        hasUserInteractedWithSession.set(true)
         stopGeneration()
         requestQueue.clear()
         lastFailedRequest = null
@@ -162,10 +294,14 @@ class ChatSessionController(
             lastErrorCategory = null,
             canRetryLastFailed = false
         )
+        scope.launch(Dispatchers.IO) {
+            prefsRepo.setLastActiveSessionId(session.id)
+        }
     }
 
     fun openSessionById(sessionId: Long) {
         if (sessionId <= 0L) return
+        hasUserInteractedWithSession.set(true)
         val existing = sessions.value.firstOrNull { it.id == sessionId }
         if (existing != null) {
             selectSession(existing)
@@ -173,6 +309,7 @@ class ChatSessionController(
         }
         stopGeneration()
         requestQueue.clear()
+        lastFailedRequest = null
         _activeSessionIdFlow.value = sessionId
         onActiveSessionChanged(sessionId)
         _state.value = _state.value.copy(
@@ -183,6 +320,15 @@ class ChatSessionController(
             lastErrorCategory = null,
             canRetryLastFailed = false
         )
+        scope.launch(Dispatchers.IO) {
+            prefsRepo.setLastActiveSessionId(sessionId)
+            val dbSession = dao.getSessionById(sessionId)
+            if (dbSession != null && _state.value.activeSessionId == sessionId) {
+                _state.value = _state.value.copy(
+                    activeTool = JarvisToolId.fromId(dbSession.toolId)
+                )
+            }
+        }
     }
 
     fun renameSession(sessionId: Long, newTitle: String) {
@@ -200,11 +346,17 @@ class ChatSessionController(
     }
 
     fun deleteSession(sessionId: Long) {
+        hasUserInteractedWithSession.set(true)
+        val currentMap = _localMessages.value.toMutableMap()
+        if (currentMap.remove(sessionId) != null) {
+            _localMessages.value = currentMap
+        }
         scope.launch(Dispatchers.IO) {
             dao.deleteMessagesForSession(sessionId)
             dao.deleteSession(sessionId)
             if (_state.value.activeSessionId == sessionId) {
-                val remaining = sessions.value.firstOrNull { it.id != sessionId }
+                val remaining = dao.getMostRecentSession()
+                    ?: sessions.value.firstOrNull { it.id != sessionId }
                 withContext(Dispatchers.Main) {
                     if (remaining != null) selectSession(remaining) else createNewSession()
                 }
@@ -213,18 +365,23 @@ class ChatSessionController(
     }
 
     fun deleteMessage(messageId: Long) {
-        scope.launch(Dispatchers.IO) {
-            dao.deleteMessageById(messageId)
+        removeLocalMessageById(_state.value.activeSessionId, messageId)
+        if (messageId > 0L) {
+            scope.launch(Dispatchers.IO) {
+                dao.deleteMessageById(messageId)
+            }
         }
     }
 
     fun editAndResendUserMessage(message: ConversationMessageEntity, editedContent: String) {
         val clean = editedContent.trim()
         if (clean.isBlank()) return
+        removeLocalMessagesAfter(message.sessionId, message.timestamp)
+        removeLocalMessageById(message.sessionId, message.id)
         scope.launch {
             withContext(Dispatchers.IO) {
                 dao.deleteMessagesAfter(message.sessionId, message.timestamp)
-                dao.deleteMessageById(message.id)
+                if (message.id > 0L) dao.deleteMessageById(message.id)
             }
             sendMessage(clean)
         }
@@ -235,24 +392,44 @@ class ChatSessionController(
         activeStreamJob = null
         job?.cancel()
         val partial = _state.value.streamingText.trim()
+        val sid = _state.value.activeSessionId
+        val tool = _state.value.activeTool
+        val modelLabel = _state.value.activeModelLabel
+        if (partial.isNotBlank()) {
+            val prefs = currentPrefs()
+            val stopContent = "$partial\n\n[Generation stopped]"
+            val localItem = addLocalMessage(
+                sid,
+                ConversationMessageEntity(
+                    sessionId = sid,
+                    subject = tool.title,
+                    timestamp = nextMonotonicTimestamp(),
+                    role = "assistant",
+                    content = stopContent,
+                    languageCode = prefs.language.id,
+                    providerName = "Google Gemini",
+                    modelName = modelLabel
+                )
+            )
+            if (prefs.saveChatHistory && !prefs.privacyStrictMode) {
+                scope.launch(Dispatchers.IO) {
+                    val rowId = persistMessage(
+                        sessionId = sid,
+                        subject = tool.title,
+                        role = "assistant",
+                        content = stopContent,
+                        modelName = modelLabel,
+                        timestamp = localItem.entity.timestamp
+                    )
+                    markLocalMessagePersisted(sid, localItem.tempId, rowId)
+                }
+            }
+        }
         _state.value = _state.value.copy(
             isConnecting = false,
             isStreaming = false,
             streamingText = ""
         )
-        if (partial.isNotBlank()) {
-            val sid = _state.value.activeSessionId
-            val tool = _state.value.activeTool
-            scope.launch(Dispatchers.IO) {
-                persistMessage(
-                    sessionId = sid,
-                    subject = tool.title,
-                    role = "assistant",
-                    content = "$partial\n\n[Generation stopped]",
-                    modelName = _state.value.activeModelLabel
-                )
-            }
-        }
         // Drain next queued prompt if user already queued another message
         val next = requestQueue.removeFirstOrNull()
         _state.value = _state.value.copy(queuedMessagesCount = requestQueue.size)
@@ -269,27 +446,79 @@ class ChatSessionController(
     ) {
         val text = prompt.trim()
         if (text.isBlank() && imageBitmap == null && attachmentTextContext.isBlank()) return
+        hasUserInteractedWithSession.set(true)
 
-        val req = PendingChatRequest(
-            sessionId = _state.value.activeSessionId,
-            tool = _state.value.activeTool,
+        val sid = _state.value.activeSessionId
+        val tool = _state.value.activeTool
+        val prefs = currentPrefs()
+        val modelDisplayLabel = modelManager.state.value.activeModelDisplayName.ifBlank { "Gemini Auto" }
+        val convertedPair = PhoneticBanglaTransliterator.formatUserPromptWithPhoneticHint(
+            rawUserInput = text,
+            phoneticBanglaEnabled = prefs.phoneticBanglaModeEnabled
+        )
+        val displayPrompt = if (convertedPair.first != text && prefs.phoneticBanglaModeEnabled) {
+            "${convertedPair.first}\n($text)"
+        } else {
+            text
+        }
+        val displayText = buildDisplayUserText(displayPrompt, imageBitmap != null, attachmentLabel)
+        val userTs = nextMonotonicTimestamp()
+        val localUserItem = addLocalMessage(
+            sid,
+            ConversationMessageEntity(
+                sessionId = sid,
+                subject = tool.title,
+                timestamp = userTs,
+                role = "user",
+                content = displayText,
+                languageCode = prefs.language.id,
+                providerName = "User",
+                modelName = "",
+                hasImageAttachment = imageBitmap != null,
+                attachmentLabel = attachmentLabel
+            )
+        )
+
+        val baseReq = PendingChatRequest(
+            sessionId = sid,
+            tool = tool,
             prompt = text,
             imageBitmap = imageBitmap,
             attachmentLabel = attachmentLabel,
-            attachmentTextContext = attachmentTextContext
+            attachmentTextContext = attachmentTextContext,
+            localUserTempId = localUserItem.tempId
         )
 
         if (_state.value.isStreaming && activeStreamJob?.isActive == true) {
             // Queue cleanly so the input field and Send button never get stuck or drop user messages
-            requestQueue.addLast(req)
-            _state.value = _state.value.copy(queuedMessagesCount = requestQueue.size)
-            scope.launch(Dispatchers.IO) {
-                persistUserMessageIfAllowed(req)
+            val persistJob = scope.launch(Dispatchers.IO) {
+                val rowId = persistUserMessageToRoomIfAllowed(
+                    req = baseReq,
+                    displayText = displayText,
+                    timestamp = userTs,
+                    modelDisplayLabel = modelDisplayLabel
+                )
+                if (rowId > 0L) {
+                    markLocalMessagePersisted(sid, localUserItem.tempId, rowId)
+                }
             }
+            requestQueue.addLast(baseReq.copy(persistJob = persistJob))
+            _state.value = _state.value.copy(queuedMessagesCount = requestQueue.size)
             return
         }
 
-        launchChatRequest(req, persistUserTurn = true)
+        val persistJob = scope.launch(Dispatchers.IO) {
+            val rowId = persistUserMessageToRoomIfAllowed(
+                req = baseReq,
+                displayText = displayText,
+                timestamp = userTs,
+                modelDisplayLabel = modelDisplayLabel
+            )
+            if (rowId > 0L) {
+                markLocalMessagePersisted(sid, localUserItem.tempId, rowId)
+            }
+        }
+        launchChatRequest(baseReq.copy(persistJob = persistJob), persistUserTurn = false)
     }
 
     fun retryLastFailedMessage() {
@@ -297,9 +526,14 @@ class ChatSessionController(
         if (failed != null) {
             scope.launch {
                 val sid = failed.sessionId
+                val trailingLocalError = _localMessages.value[sid].orEmpty().lastOrNull()?.entity
+                if (trailingLocalError != null && trailingLocalError.isError) {
+                    removeLocalMessageById(sid, trailingLocalError.id)
+                }
                 val msgs = withContext(Dispatchers.IO) { dao.getMessagesSnapshot(sid) }
                 val trailingError = msgs.lastOrNull()
                 if (trailingError != null && trailingError.isError) {
+                    removeLocalMessageById(sid, trailingError.id)
                     withContext(Dispatchers.IO) { dao.deleteMessageById(trailingError.id) }
                 }
                 launchChatRequest(failed, persistUserTurn = false)
@@ -321,12 +555,17 @@ class ChatSessionController(
         if (_state.value.isStreaming) return
         val sid = _state.value.activeSessionId
         scope.launch {
-            val msgs = withContext(Dispatchers.IO) { dao.getMessagesSnapshot(sid) }
+            val msgs = (withContext(Dispatchers.IO) { dao.getMessagesSnapshot(sid) } +
+                _localMessages.value[sid].orEmpty().map { it.entity })
+                .distinctBy { it.id }
+                .sortedWith(compareBy<ConversationMessageEntity> { it.timestamp }.thenBy { it.id })
             val lastUser = msgs.lastOrNull { it.role == "user" } ?: return@launch
             val cleanPrompt = lastUser.content.replace(Regex("\n\\[Attachment: .*?\\]"), "").trim()
+            removeLocalMessagesAfter(sid, lastUser.timestamp)
+            removeLocalMessageById(sid, lastUser.id)
             withContext(Dispatchers.IO) {
                 dao.deleteMessagesAfter(sid, lastUser.timestamp)
-                dao.deleteMessageById(lastUser.id)
+                if (lastUser.id > 0L) dao.deleteMessageById(lastUser.id)
             }
             sendMessage(cleanPrompt)
         }
@@ -335,6 +574,8 @@ class ChatSessionController(
     private fun launchChatRequest(req: PendingChatRequest, persistUserTurn: Boolean) {
         activeStreamJob?.cancel()
         activeStreamJob = scope.launch {
+            req.persistJob?.join()
+
             val prefs = currentPrefs()
             val sid = req.sessionId
             val tool = req.tool
@@ -362,19 +603,52 @@ class ChatSessionController(
                 }
             }
 
+            var currentTempId = req.localUserTempId
             if (persistUserTurn) {
-                val persistedReq = if (convertedPair.first != req.prompt && prefs.phoneticBanglaModeEnabled) {
-                    req.copy(prompt = "${convertedPair.first}\n(${req.prompt})")
-                } else req
-                withContext(Dispatchers.IO) {
-                    persistUserMessageIfAllowed(persistedReq, modelDisplayLabel)
+                val displayPrompt = if (convertedPair.first != req.prompt && prefs.phoneticBanglaModeEnabled) {
+                    "${convertedPair.first}\n(${req.prompt})"
+                } else req.prompt
+                val displayText = buildDisplayUserText(displayPrompt, req.imageBitmap != null, req.attachmentLabel)
+                val ts = nextMonotonicTimestamp()
+                val localUser = addLocalMessage(
+                    sid,
+                    ConversationMessageEntity(
+                        sessionId = sid,
+                        subject = tool.title,
+                        timestamp = ts,
+                        role = "user",
+                        content = displayText,
+                        languageCode = prefs.language.id,
+                        providerName = "User",
+                        hasImageAttachment = req.imageBitmap != null,
+                        attachmentLabel = req.attachmentLabel
+                    )
+                )
+                currentTempId = localUser.tempId
+                val rowId = withContext(Dispatchers.IO) {
+                    persistUserMessageToRoomIfAllowed(req, displayText, ts, modelDisplayLabel)
                 }
+                if (rowId > 0L) markLocalMessagePersisted(sid, localUser.tempId, rowId)
             }
 
+            val currentLocalItem = _localMessages.value[sid].orEmpty().firstOrNull { it.tempId == currentTempId }
+            val currentUserPersistedId = currentLocalItem?.persistedId
+            val currentUserTs = currentLocalItem?.entity?.timestamp ?: Long.MAX_VALUE
+
             val history = withContext(Dispatchers.IO) {
-                dao.getMessagesSnapshot(sid)
-                    .filterNot { it.isError }
-                    .dropLast(1)
+                val dbMsgs = dao.getMessagesSnapshot(sid)
+                val dbIds = dbMsgs.map { it.id }.toSet()
+                val memMsgs = _localMessages.value[sid].orEmpty()
+                    .filter { it.persistedId == null || it.persistedId !in dbIds }
+                    .map { it.entity }
+                (dbMsgs + memMsgs)
+                    .filter { msg ->
+                        !msg.isError &&
+                            msg.id != currentTempId &&
+                            (currentUserPersistedId == null || msg.id != currentUserPersistedId) &&
+                            msg.timestamp <= currentUserTs
+                    }
+                    .sortedWith(compareBy<ConversationMessageEntity> { it.timestamp }.thenBy { it.id })
                     .takeLast(14)
                     .map { ChatTurn(it.role, it.content) }
             }
@@ -445,87 +719,116 @@ class ChatSessionController(
             } catch (t: Throwable) {
                 errorMsg = "Unexpected error occurred. Tap Retry to try again."
                 errorCategory = AiErrorCategory.NETWORK_OR_SERVER
-            } finally {
-                _state.value = _state.value.copy(
-                    isConnecting = false,
-                    isStreaming = false,
-                    streamingText = ""
-                )
             }
 
-            val rawResolvedReply = if (errorMsg == null && buffer.isBlank()) {
-                errorMsg = "Gemini returned an empty response. Tap Retry."
-                errorCategory = AiErrorCategory.EMPTY_RESPONSE
-                errorMsg!!
-            } else {
-                errorMsg ?: buffer.toString()
-            }
-
-            val (cleanReply, extractedDirectives) = if (errorMsg == null) {
-                JarvisAiDirectiveParser.extractDirectives(rawResolvedReply)
-            } else {
-                rawResolvedReply to emptyList()
-            }
-            val resolvedReply = if (errorMsg == null && cleanReply.isBlank() && extractedDirectives.isNotEmpty()) {
-                "Opening that for you now."
-            } else {
-                cleanReply
-            }
-
-            if (errorMsg != null) {
-                lastFailedRequest = req
-                if (errorCategory == AiErrorCategory.INVALID_KEY) {
-                    modelManager.markKeyRejectedInChat(errorMsg!!)
+            try {
+                val rawResolvedReply = if (errorMsg == null && buffer.isBlank()) {
+                    errorMsg = "Gemini returned an empty response. Tap Retry."
+                    errorCategory = AiErrorCategory.EMPTY_RESPONSE
+                    errorMsg!!
+                } else {
+                    errorMsg ?: buffer.toString()
                 }
-            } else {
-                lastFailedRequest = null
-                modelManager.clearKeyRejectedFlag()
-            }
 
-            _state.value = _state.value.copy(
-                isConnecting = false,
-                isStreaming = false,
-                streamingText = "",
-                lastError = errorMsg,
-                lastErrorCategory = errorCategory,
-                canRetryLastFailed = errorMsg != null,
-                activeModelLabel = usedModel,
-                lastLatencyMs = if (latency > 0L) latency else _state.value.lastLatencyMs
-            )
+                val (cleanReply, extractedDirectives) = if (errorMsg == null) {
+                    JarvisAiDirectiveParser.extractDirectives(rawResolvedReply)
+                } else {
+                    rawResolvedReply to emptyList()
+                }
+                val resolvedReply = if (errorMsg == null && cleanReply.isBlank() && extractedDirectives.isNotEmpty()) {
+                    "Opening that for you now."
+                } else {
+                    cleanReply
+                }
 
-            if (prefs.saveChatHistory && !prefs.privacyStrictMode) {
-                withContext(Dispatchers.IO) {
-                    if (usedModel.isNotBlank()) {
-                        dao.touchSession(sid, usedModel)
+                if (errorMsg != null) {
+                    lastFailedRequest = req
+                    if (errorCategory == AiErrorCategory.INVALID_KEY) {
+                        modelManager.markKeyRejectedInChat(errorMsg!!)
                     }
-                    persistMessage(
+                } else {
+                    lastFailedRequest = null
+                    modelManager.clearKeyRejectedFlag()
+                }
+
+                // Commit assistant message to local/Room state BEFORE clearing streamingText,
+                // guaranteeing neither user message nor AI reply ever disappears or flickers.
+                val replyTs = nextMonotonicTimestamp()
+                val localReply = addLocalMessage(
+                    sid,
+                    ConversationMessageEntity(
                         sessionId = sid,
                         subject = tool.title,
+                        timestamp = replyTs,
                         role = "assistant",
                         content = resolvedReply,
+                        languageCode = prefs.language.id,
                         providerName = "Google Gemini",
                         modelName = usedModel,
                         isError = errorMsg != null
                     )
-                }
-            }
-
-            if (errorMsg == null && extractedDirectives.isNotEmpty()) {
-                onExecuteAiDirectives(extractedDirectives)
-            }
-
-            if (errorMsg == null) {
-                onSpeakReply(resolvedReply.take(750))
-            }
-
-            // Heads-up notification ONLY when app is in background
-            if (!isAppInForeground()) {
-                onBackgroundReply(
-                    sid,
-                    if (errorMsg != null) "Jarvis Couldn't Complete Reply" else "Jarvis Reply",
-                    resolvedReply,
-                    errorMsg != null
                 )
+
+                val latestPrefs = currentPrefs()
+                if (latestPrefs.saveChatHistory && !latestPrefs.privacyStrictMode) {
+                    withContext(Dispatchers.IO) {
+                        ensureSessionExistsAndTouch(
+                            sessionId = sid,
+                            fallbackTitle = req.prompt.ifBlank { tool.title },
+                            tool = tool,
+                            modelLabel = usedModel
+                        )
+                        val rowId = persistMessage(
+                            sessionId = sid,
+                            subject = tool.title,
+                            role = "assistant",
+                            content = resolvedReply,
+                            providerName = "Google Gemini",
+                            modelName = usedModel,
+                            isError = errorMsg != null,
+                            timestamp = replyTs
+                        )
+                        markLocalMessagePersisted(sid, localReply.tempId, rowId)
+                        prefsRepo.setLastActiveSessionId(sid)
+                    }
+                }
+
+                _state.value = _state.value.copy(
+                    isConnecting = false,
+                    isStreaming = false,
+                    streamingText = "",
+                    lastError = errorMsg,
+                    lastErrorCategory = errorCategory,
+                    canRetryLastFailed = errorMsg != null,
+                    activeModelLabel = usedModel,
+                    lastLatencyMs = if (latency > 0L) latency else _state.value.lastLatencyMs
+                )
+
+                if (errorMsg == null && extractedDirectives.isNotEmpty()) {
+                    onExecuteAiDirectives(extractedDirectives)
+                }
+
+                if (errorMsg == null) {
+                    onSpeakReply(resolvedReply.take(750))
+                }
+
+                // Heads-up notification ONLY when app is in background
+                if (!isAppInForeground()) {
+                    onBackgroundReply(
+                        sid,
+                        if (errorMsg != null) "Jarvis Couldn't Complete Reply" else "Jarvis Reply",
+                        resolvedReply,
+                        errorMsg != null
+                    )
+                }
+            } finally {
+                if (_state.value.isStreaming || _state.value.isConnecting) {
+                    _state.value = _state.value.copy(
+                        isConnecting = false,
+                        isStreaming = false,
+                        streamingText = ""
+                    )
+                }
             }
 
             // Automatically drain next queued prompt if present
@@ -537,35 +840,58 @@ class ChatSessionController(
         }
     }
 
-    private suspend fun persistUserMessageIfAllowed(
-        req: PendingChatRequest,
-        modelDisplayLabel: String = _state.value.activeModelLabel
-    ) {
-        val prefs = currentPrefs()
-        if (!prefs.saveChatHistory || prefs.privacyStrictMode) return
-        val displayText = buildString {
+    private fun buildDisplayUserText(prompt: String, hasImage: Boolean, attachmentLabel: String): String {
+        return buildString {
             append(
-                req.prompt.ifBlank {
-                    if (req.imageBitmap != null) "Analyze attached image." else "Analyze attached document."
+                prompt.ifBlank {
+                    if (hasImage) "Analyze attached image." else "Analyze attached document."
                 }
             )
-            if (req.attachmentLabel.isNotBlank()) append("\n[Attachment: ${req.attachmentLabel}]")
+            if (attachmentLabel.isNotBlank()) append("\n[Attachment: $attachmentLabel]")
         }
-        val existing = sessions.value.any { it.id == req.sessionId }
-        val autoTitle = displayText.lineSequence().firstOrNull().orEmpty().take(42).ifBlank { req.tool.title }
-        if (!existing) {
+    }
+
+    private suspend fun ensureSessionExistsAndTouch(
+        sessionId: Long,
+        fallbackTitle: String,
+        tool: JarvisToolId,
+        modelLabel: String
+    ) {
+        val existing = dao.getSessionById(sessionId)
+        val cleanTitle = fallbackTitle.lineSequence().firstOrNull().orEmpty().trim().take(42)
+            .ifBlank { tool.title }
+        if (existing == null) {
             dao.upsertSession(
                 ConversationSessionEntity(
-                    id = req.sessionId,
-                    title = autoTitle,
-                    toolId = req.tool.id,
-                    modelId = modelDisplayLabel
+                    id = sessionId,
+                    title = cleanTitle,
+                    toolId = tool.id,
+                    modelId = modelLabel
                 )
             )
+        } else if (existing.title == "New Chat" && cleanTitle.isNotBlank() && cleanTitle != "New Chat") {
+            dao.updateTitleAndTouch(sessionId, cleanTitle, modelLabel)
         } else {
-            dao.touchSession(req.sessionId, modelDisplayLabel)
+            dao.touchSession(sessionId, modelLabel)
         }
-        persistMessage(
+    }
+
+    private suspend fun persistUserMessageToRoomIfAllowed(
+        req: PendingChatRequest,
+        displayText: String,
+        timestamp: Long,
+        modelDisplayLabel: String
+    ): Long {
+        val prefs = currentPrefs()
+        if (!prefs.saveChatHistory || prefs.privacyStrictMode) return 0L
+        prefsRepo.setLastActiveSessionId(req.sessionId)
+        ensureSessionExistsAndTouch(
+            sessionId = req.sessionId,
+            fallbackTitle = displayText,
+            tool = req.tool,
+            modelLabel = modelDisplayLabel
+        )
+        return persistMessage(
             sessionId = req.sessionId,
             subject = req.tool.title,
             role = "user",
@@ -573,8 +899,102 @@ class ChatSessionController(
             providerName = "User",
             modelName = "",
             hasImage = req.imageBitmap != null,
-            attachmentLabel = req.attachmentLabel
+            attachmentLabel = req.attachmentLabel,
+            timestamp = timestamp
         )
+    }
+
+    fun recordExternalUserTurn(rawPrompt: String): Long {
+        val text = rawPrompt.trim()
+        if (text.isBlank()) return 0L
+        hasUserInteractedWithSession.set(true)
+        val sid = _state.value.activeSessionId
+        val tool = _state.value.activeTool
+        val prefs = currentPrefs()
+        val ts = nextMonotonicTimestamp()
+        val local = addLocalMessage(
+            sid,
+            ConversationMessageEntity(
+                sessionId = sid,
+                subject = tool.title,
+                timestamp = ts,
+                role = "user",
+                content = text,
+                languageCode = prefs.language.id,
+                providerName = "User",
+                modelName = ""
+            )
+        )
+        if (prefs.saveChatHistory && !prefs.privacyStrictMode) {
+            scope.launch(Dispatchers.IO) {
+                prefsRepo.setLastActiveSessionId(sid)
+                ensureSessionExistsAndTouch(
+                    sessionId = sid,
+                    fallbackTitle = text,
+                    tool = tool,
+                    modelLabel = _state.value.activeModelLabel
+                )
+                val rowId = persistMessage(
+                    sessionId = sid,
+                    subject = tool.title,
+                    role = "user",
+                    content = text,
+                    providerName = "User",
+                    modelName = "",
+                    timestamp = ts
+                )
+                markLocalMessagePersisted(sid, local.tempId, rowId)
+            }
+        }
+        return ts
+    }
+
+    suspend fun recordExternalAssistantTurn(
+        sessionId: Long,
+        fallbackTitle: String,
+        content: String,
+        isError: Boolean = false
+    ) {
+        val prefs = currentPrefs()
+        val tool = _state.value.activeTool
+        val modelLabel = _state.value.activeModelLabel
+        val ts = nextMonotonicTimestamp()
+        val local = addLocalMessage(
+            sessionId,
+            ConversationMessageEntity(
+                sessionId = sessionId,
+                subject = "Assistant",
+                timestamp = ts,
+                role = "assistant",
+                content = content,
+                languageCode = prefs.language.id,
+                providerName = "Google Gemini",
+                modelName = modelLabel,
+                isError = isError
+            )
+        )
+        if (prefs.saveChatHistory && !prefs.privacyStrictMode) {
+            withContext(Dispatchers.IO) {
+                prefsRepo.setLastActiveSessionId(sessionId)
+                ensureSessionExistsAndTouch(
+                    sessionId = sessionId,
+                    fallbackTitle = fallbackTitle,
+                    tool = tool,
+                    modelLabel = modelLabel
+                )
+                val rowId = persistMessage(
+                    sessionId = sessionId,
+                    subject = "Assistant",
+                    role = "assistant",
+                    content = content,
+                    providerName = "Google Gemini",
+                    modelName = modelLabel,
+                    isError = isError,
+                    timestamp = ts
+                )
+                markLocalMessagePersisted(sessionId, local.tempId, rowId)
+            }
+        }
     }
 
     fun analyzeVisionInput(prompt: String, base64Jpeg: String) {
@@ -771,12 +1191,14 @@ class ChatSessionController(
         modelName: String = "",
         hasImage: Boolean = false,
         attachmentLabel: String = "",
-        isError: Boolean = false
-    ) {
-        dao.insert(
+        isError: Boolean = false,
+        timestamp: Long = nextMonotonicTimestamp()
+    ): Long {
+        return dao.insert(
             ConversationMessageEntity(
                 sessionId = sessionId,
                 subject = subject,
+                timestamp = timestamp,
                 role = role,
                 content = content,
                 languageCode = currentPrefs().language.id,
@@ -795,43 +1217,61 @@ class ChatSessionController(
         isError: Boolean = false
     ) {
         val prefs = currentPrefs()
-        if (!prefs.saveChatHistory || prefs.privacyStrictMode) return
         val sid = _state.value.activeSessionId
-        withContext(Dispatchers.IO) {
-            dao.upsertSession(
-                ConversationSessionEntity(
-                    id = sid,
-                    title = title.take(42).ifBlank { "Jarvis Action" },
-                    toolId = _state.value.activeTool.id,
-                    modelId = _state.value.activeModelLabel,
-                    updatedAt = System.currentTimeMillis()
-                )
+        val ts = nextMonotonicTimestamp()
+        val content = "**$title**\n$detail"
+        val local = addLocalMessage(
+            sid,
+            ConversationMessageEntity(
+                sessionId = sid,
+                subject = "Device Action",
+                timestamp = ts,
+                role = "assistant",
+                content = content,
+                languageCode = prefs.language.id,
+                providerName = "Jarvis Device Control",
+                modelName = "",
+                isError = isError
             )
-            dao.insert(
+        )
+        if (!prefs.saveChatHistory || prefs.privacyStrictMode) return
+        withContext(Dispatchers.IO) {
+            ensureSessionExistsAndTouch(
+                sessionId = sid,
+                fallbackTitle = title,
+                tool = _state.value.activeTool,
+                modelLabel = _state.value.activeModelLabel
+            )
+            val rowId = dao.insert(
                 ConversationMessageEntity(
                     sessionId = sid,
                     subject = "Device Action",
+                    timestamp = ts,
                     role = "assistant",
-                    content = "**$title**\n$detail",
+                    content = content,
                     languageCode = prefs.language.id,
                     providerName = "Jarvis Device Control",
                     modelName = "",
                     isError = isError
                 )
             )
+            markLocalMessagePersisted(sid, local.tempId, rowId)
+            prefsRepo.setLastActiveSessionId(sid)
         }
     }
 
     suspend fun clearAllChatsSync() {
+        hasUserInteractedWithSession.set(true)
         activeStreamJob?.cancel()
         activeStreamJob = null
         requestQueue.clear()
         lastFailedRequest = null
+        _localMessages.value = emptyMap()
         withContext(Dispatchers.IO) {
             dao.clearAllMessages()
             dao.clearAllSessions()
         }
-        val id = System.currentTimeMillis()
+        val id = nextMonotonicTimestamp()
         _activeSessionIdFlow.value = id
         onActiveSessionChanged(id)
         _state.value = ChatRuntimeState(
@@ -839,6 +1279,7 @@ class ChatSessionController(
             activeModelLabel = if (modelManager.state.value.hasKey) "Gemini Auto" else "Add Gemini Key"
         )
         withContext(Dispatchers.IO) {
+            prefsRepo.setLastActiveSessionId(id)
             dao.upsertSession(
                 ConversationSessionEntity(
                     id = id,
