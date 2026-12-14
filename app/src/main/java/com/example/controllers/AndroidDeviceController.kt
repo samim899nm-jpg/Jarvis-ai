@@ -137,6 +137,34 @@ class AndroidDeviceController(
             )
             AllowlistedActionId.OPEN_CAMERA -> appController.openCamera()
             AllowlistedActionId.DEVICE_STATUS_REPORT -> buildStatusReportOutcome()
+
+            AllowlistedActionId.OPEN_SYSTEM_SETTINGS -> {
+                val targetAction = params["settingsAction"].orEmpty().ifBlank { Settings.ACTION_SETTINGS }
+                val title = params["title"].orEmpty().ifBlank { "System Settings" }
+                if (targetAction == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
+                    val pkg = params["packageName"].orEmpty().ifBlank { "com.android.settings" }
+                    appController.openAppSettings(pkg)
+                } else {
+                    systemController.openSettingsActivity(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS.name,
+                        settingsAction = targetAction,
+                        title = title,
+                        detail = "Opened $title."
+                    )
+                }
+            }
+            AllowlistedActionId.OPEN_GALLERY -> appController.openGallery()
+            AllowlistedActionId.OPEN_MAPS -> appController.openMaps(params["query"].orEmpty())
+            AllowlistedActionId.OPEN_PLAY_STORE -> appController.openPlayStore(params["query"].orEmpty())
+            AllowlistedActionId.OPEN_FILES -> appController.openFiles(
+                downloadsOnly = params["downloads"]?.toBooleanStrictOrNull() ?: false
+            )
+            AllowlistedActionId.OPEN_CLOCK -> appController.openClock(
+                timers = params["timers"]?.toBooleanStrictOrNull() ?: false
+            )
+            AllowlistedActionId.OPEN_CALCULATOR -> appController.openCalculator()
+            AllowlistedActionId.OPEN_CALENDAR -> appController.openCalendar()
+            AllowlistedActionId.OPEN_EMAIL -> appController.openEmail()
         }
     }
 
@@ -167,6 +195,8 @@ class AndroidDeviceController(
     }
 
     fun loadInstalledApps(): List<InstalledAppInfo> = appController.loadInstalledApps()
+    fun resolveAppTarget(rawQuery: String): AppAndMediaController.ResolvedAppTarget? =
+        appController.resolveAppTarget(rawQuery)
     fun launchPackage(packageName: String, displayName: String? = null) =
         appController.launchPackage(packageName, displayName)
     fun openAppSettings(packageName: String) = appController.openAppSettings(packageName)

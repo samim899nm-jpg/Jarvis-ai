@@ -5,9 +5,11 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import com.example.ai.AiErrorCategory
 import com.example.ai.AiStreamEvent
+import com.example.ai.AutomationStepSpec
 import com.example.ai.ChatTurn
 import com.example.ai.DEFAULT_GEMINI_TIMEOUT_MS
 import com.example.ai.GeminiAiRepository
+import com.example.ai.JarvisAiDirectiveParser
 import com.example.ai.PhoneticBanglaTransliterator
 import com.example.ai.SpeedMode
 import com.example.coding.CodingStudioController
@@ -75,7 +77,8 @@ class ChatSessionController(
     private val onActiveSessionChanged: (Long) -> Unit,
     private val onSpeakReply: (String) -> Unit,
     private val onBackgroundReply: (sessionId: Long, title: String, replyText: String, isError: Boolean) -> Unit,
-    initialSessionId: Long? = null
+    initialSessionId: Long? = null,
+    private val onExecuteAiDirectives: (List<AutomationStepSpec>) -> Unit = {}
 ) {
     private val startSessionId = initialSessionId?.takeIf { it > 0L } ?: System.currentTimeMillis()
     private val _state = MutableStateFlow(ChatRuntimeState(activeSessionId = startSessionId))
@@ -418,7 +421,7 @@ class ChatSessionController(
                             buffer.append(ev.textChunk)
                             _state.value = _state.value.copy(
                                 isConnecting = false,
-                                streamingText = buffer.toString()
+                                streamingText = JarvisAiDirectiveParser.stripTagsForDisplay(buffer.toString())
                             )
                         }
                         is AiStreamEvent.Completed -> {
@@ -450,12 +453,23 @@ class ChatSessionController(
                 )
             }
 
-            val resolvedReply = if (errorMsg == null && buffer.isBlank()) {
+            val rawResolvedReply = if (errorMsg == null && buffer.isBlank()) {
                 errorMsg = "Gemini returned an empty response. Tap Retry."
                 errorCategory = AiErrorCategory.EMPTY_RESPONSE
                 errorMsg!!
             } else {
                 errorMsg ?: buffer.toString()
+            }
+
+            val (cleanReply, extractedDirectives) = if (errorMsg == null) {
+                JarvisAiDirectiveParser.extractDirectives(rawResolvedReply)
+            } else {
+                rawResolvedReply to emptyList()
+            }
+            val resolvedReply = if (errorMsg == null && cleanReply.isBlank() && extractedDirectives.isNotEmpty()) {
+                "Opening that for you now."
+            } else {
+                cleanReply
             }
 
             if (errorMsg != null) {
@@ -494,6 +508,10 @@ class ChatSessionController(
                         isError = errorMsg != null
                     )
                 }
+            }
+
+            if (errorMsg == null && extractedDirectives.isNotEmpty()) {
+                onExecuteAiDirectives(extractedDirectives)
             }
 
             if (errorMsg == null) {

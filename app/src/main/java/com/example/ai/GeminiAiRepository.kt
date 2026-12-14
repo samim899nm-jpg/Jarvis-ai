@@ -134,7 +134,12 @@ class GeminiAiRepository(
             append("\nActive mode: $subject. ${speedMode.brevityHint}")
             append("\nUse clean Markdown and fenced code blocks (e.g. ```kotlin, ```html, ```python) for code.")
             append("\nNever refuse programming, coding, or debugging questions outright; always deliver working code or clear partial steps.")
-            append("\nNever claim to change Android device settings unless confirmed by the Android controller.")
+            append(
+                "\nDevice Opening Access: Whenever the user clearly asks to open/launch/go to/show an installed app, website, web search, Maps location, Play Store app/search, YouTube video/search, Gallery/Photos, Files/Downloads, Clock/Timer, Calculator, Calendar, Email, Camera, Contacts, Media controls, or Android Settings page, briefly confirm and append one or more directive tags at the VERY END of your reply:\n" +
+                    "[[JARVIS_ACTION:{\"actionType\":\"ACTION\",\"target\":\"VALUE\"}]]\n" +
+                    "Allowed ACTION values: OPEN_APP (target=app name), OPEN_SYSTEM_SETTINGS (target=SETTINGS|WIFI|BLUETOOTH|MOBILE_DATA|AIRPLANE|DISPLAY|SOUND|BATTERY_SAVER|BATTERY_USAGE|STORAGE|SECURITY|PRIVACY|ACCESSIBILITY|APPS|NOTIFICATIONS|DATE_TIME|LANGUAGE|KEYBOARD|DEVELOPER_OPTIONS|ABOUT_PHONE|NFC|CAST|DEFAULT_APPS|LOCATION|HOTSPOT), OPEN_GALLERY, OPEN_MAPS (target=place or empty), OPEN_PLAY_STORE (target=app search or empty), OPEN_FILES (target=downloads or files), OPEN_CLOCK (target=timers or alarms), OPEN_CALCULATOR, OPEN_CALENDAR, OPEN_EMAIL, OPEN_CAMERA, OPEN_CONTACTS, OPEN_YOUTUBE, SEARCH_YOUTUBE (target=query), OPEN_WEBSITE (target=url), WEB_SEARCH (target=query), TOGGLE_FLASHLIGHT (target=on|off), SET_BRIGHTNESS (target=5..100), ADJUST_VOLUME (target=up|down|mute), SET_ALARM (target=HH:MM), MEDIA_PLAY_PAUSE, MEDIA_NEXT, MEDIA_PREVIOUS.\n" +
+                    "Never invent actions to bypass lock screens, passwords, PINs, or system permission prompts. Only emit [[JARVIS_ACTION:...]] when the user asked to open/control something."
+            )
             if (masterPrompt.isNotBlank()) {
                 append("\nCustom User Instructions:\n")
                 append(masterPrompt.take(1500))
@@ -299,8 +304,8 @@ class GeminiAiRepository(
             $langNote
             Respond ONLY with valid raw JSON (no markdown fences) containing these exact keys:
             {
-              "actionType": "ONE_OF(OPEN_APP,OPEN_WEBSITE,WEB_SEARCH,CLICK_TEXT,SCROLL_DOWN,SCROLL_UP,GO_HOME,GO_BACK,OPEN_RECENTS,TOGGLE_FLASHLIGHT,SET_BRIGHTNESS,ADJUST_VOLUME,SET_ALARM,FIX_CODE_ON_SCREEN,INSERT_TEXT,ANSWER_ONLY)",
-              "target": "app name / url / search query / exact button text / brightness 5-100 / on|off / up|down",
+              "actionType": "ONE_OF(OPEN_APP,OPEN_SYSTEM_SETTINGS,OPEN_GALLERY,OPEN_MAPS,OPEN_PLAY_STORE,OPEN_FILES,OPEN_CLOCK,OPEN_CALCULATOR,OPEN_CALENDAR,OPEN_EMAIL,OPEN_CAMERA,OPEN_YOUTUBE,SEARCH_YOUTUBE,OPEN_WEBSITE,WEB_SEARCH,CLICK_TEXT,SCROLL_DOWN,SCROLL_UP,GO_HOME,GO_BACK,OPEN_RECENTS,TOGGLE_FLASHLIGHT,SET_BRIGHTNESS,ADJUST_VOLUME,SET_ALARM,FIX_CODE_ON_SCREEN,INSERT_TEXT,ANSWER_ONLY)",
+              "target": "app name / settings target (STORAGE,DEVELOPER_OPTIONS,SETTINGS,etc.) / url / search query / exact button text / brightness 5-100 / on|off / up|down",
               "codeOrText": "if actionType is FIX_CODE_ON_SCREEN or INSERT_TEXT, put complete corrected code or text here; otherwise empty string",
               "spokenReply": "concise natural spoken reply explaining what was done or answered"
             }
@@ -398,8 +403,8 @@ class GeminiAiRepository(
             {
               "steps": [
                 {
-                  "actionType": "ONE_OF(OPEN_APP,OPEN_WEBSITE,WEB_SEARCH,CLICK_TEXT,INSERT_TEXT,PRESS_SEND,SCROLL_DOWN,SCROLL_UP,GO_HOME,GO_BACK,OPEN_RECENTS,READ_SCREEN,TOGGLE_FLASHLIGHT,SET_BRIGHTNESS,ADJUST_VOLUME,SET_ALARM,FIX_CODE_ON_SCREEN,ANSWER_ONLY)",
-                  "target": "app name / url / query / button text / number / on|off",
+                  "actionType": "ONE_OF(OPEN_APP,OPEN_SYSTEM_SETTINGS,OPEN_GALLERY,OPEN_MAPS,OPEN_PLAY_STORE,OPEN_FILES,OPEN_CLOCK,OPEN_CALCULATOR,OPEN_CALENDAR,OPEN_EMAIL,OPEN_CAMERA,OPEN_CONTACTS,OPEN_YOUTUBE,SEARCH_YOUTUBE,OPEN_WEBSITE,WEB_SEARCH,MEDIA_PLAY_PAUSE,MEDIA_NEXT,MEDIA_PREVIOUS,CLICK_TEXT,INSERT_TEXT,PRESS_SEND,SCROLL_DOWN,SCROLL_UP,GO_HOME,GO_BACK,OPEN_RECENTS,READ_SCREEN,TOGGLE_FLASHLIGHT,SET_BRIGHTNESS,ADJUST_VOLUME,SET_ALARM,FIX_CODE_ON_SCREEN,ANSWER_ONLY)",
+                  "target": "app name / settings page (SETTINGS,STORAGE,DEVELOPER_OPTIONS,SECURITY,PRIVACY,APPS,WIFI,BLUETOOTH,BATTERY_SAVER,etc.) / url / query / button text / number / on|off",
                   "codeOrText": "text or code to insert or paste when needed",
                   "sensitiveCategory": "NONE|MESSAGES|CALLS|PURCHASES|DELETIONS|PERMISSIONS|SHARE_PERSONAL"
                 }

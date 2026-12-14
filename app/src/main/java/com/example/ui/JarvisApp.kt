@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -165,6 +167,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 .fillMaxSize()
                 .background(palette.bgBase)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
         ) {
             ApiKeyOnboardingScreen(
                 modelState = modelState,
@@ -259,6 +262,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
             ) {
                 if (useRail && isTopLevel) {
                     NavigationRail(

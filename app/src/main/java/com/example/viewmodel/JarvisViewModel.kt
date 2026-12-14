@@ -10,7 +10,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiCommandInterpreter
+import com.example.ai.AutomationStepSpec
 import com.example.ai.GeminiAiRepository
+import com.example.ai.JarvisAiDirectiveParser
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
 import com.example.ai.SpeedMode
@@ -156,7 +158,8 @@ class JarvisViewModel(
                 isError = isError
             )
         },
-        initialSessionId = savedStateHandle.get<Long>(KEY_ACTIVE_SESSION_ID)
+        initialSessionId = savedStateHandle.get<Long>(KEY_ACTIVE_SESSION_ID),
+        onExecuteAiDirectives = { directives -> executeAiDirectives(directives) }
     )
 
     val chatDraft: StateFlow<String> = savedStateHandle.getStateFlow(KEY_CHAT_DRAFT, "")
@@ -573,14 +576,64 @@ class JarvisViewModel(
         }
     }
 
+    private fun executeAiDirectives(directives: List<AutomationStepSpec>) {
+        if (directives.isEmpty()) return
+        viewModelScope.launch {
+            for (step in directives) {
+                val action = JarvisAiDirectiveParser.toValidatedStructuredAction(step) ?: continue
+                val category = resolveSensitiveCategory(action)
+                if (action.requiresConfirmation && shouldConfirmCategory(category)) {
+                    _deviceState.value = _deviceState.value.copy(
+                        pendingConfirmation = PendingConfirmation(
+                            action = action,
+                            source = CommandSource.TEXT,
+                            promptTitle = "Confirm ${category.label}",
+                            promptDetail = action.confirmationReason ?: action.summary,
+                            category = category
+                        )
+                    )
+                    break
+                } else {
+                    val out = withContext(Dispatchers.Main) { controller.executeAction(action) }
+                    _deviceState.value = _deviceState.value.copy(lastOutcome = out)
+                    refreshSystemSnapshot()
+                    withContext(Dispatchers.IO) {
+                        actionLogRepo.record(
+                            ActionLogEntity(
+                                source = CommandSource.TEXT.name,
+                                commandText = step.actionType,
+                                actionId = out.actionId,
+                                status = out.verificationStatus.name,
+                                detail = out.detail,
+                                verifiedValue = out.verifiedValue,
+                                isSampleAi = false
+                            )
+                        )
+                    }
+                    if (out.verificationStatus == VerificationStatus.FAILED ||
+                        out.verificationStatus == VerificationStatus.NEEDS_PERMISSION ||
+                        out.verificationStatus == VerificationStatus.RESTRICTED_BY_OS
+                    ) {
+                        chatController.appendActionHistoryMessage(
+                            title = out.title,
+                            detail = out.detail,
+                            isError = out.verificationStatus == VerificationStatus.FAILED
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun looksLikeOnScreenAutomationRequest(text: String): Boolean {
         val lower = text.lowercase()
         val uiVerbs = listOf(
             "scroll down", "scroll up", "click ", "tap ", "read screen",
             "read my screen", "press send", "insert text", "go back", "recent apps"
         )
-        val hasMultiStepChain = ("open " in lower && (" and " in lower || " then " in lower)) &&
-            ("search" in lower || "type" in lower || "write" in lower || "click" in lower || "send" in lower)
+        val hasMultiStepChain = ("open " in lower || "kholo" in lower) &&
+            (" and " in lower || " then " in lower || " ar " in lower) &&
+            ("search" in lower || "type" in lower || "write" in lower || "click" in lower || "send" in lower || "open" in lower || "kholo" in lower)
         return uiVerbs.any { it in lower } || hasMultiStepChain
     }
 

@@ -62,7 +62,18 @@ enum class AllowlistedActionId {
     GET_BATTERY_STATUS,
     SET_ALARM,
     OPEN_CAMERA,
-    DEVICE_STATUS_REPORT
+    DEVICE_STATUS_REPORT,
+
+    // 5. Extended System Settings & Standard Android Apps
+    OPEN_SYSTEM_SETTINGS,
+    OPEN_GALLERY,
+    OPEN_MAPS,
+    OPEN_PLAY_STORE,
+    OPEN_FILES,
+    OPEN_CLOCK,
+    OPEN_CALCULATOR,
+    OPEN_CALENDAR,
+    OPEN_EMAIL
 }
 
 enum class CommandSource {

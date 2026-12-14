@@ -9,6 +9,7 @@ import com.example.ai.ActionAllowlistValidator
 import com.example.ai.AndroidConnectivityProbe
 import com.example.ai.AutomationStepSpec
 import com.example.ai.GeminiAiRepository
+import com.example.ai.JarvisAiDirectiveParser
 import com.example.ai.PhoneticBanglaTransliterator
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
@@ -299,41 +300,21 @@ class JarvisBackgroundCoordinator(
         val target = step.target
         val codeOrText = step.codeOrText
 
+        val validatedAction = JarvisAiDirectiveParser.toValidatedStructuredAction(step)
+        if (validatedAction != null) {
+            val out = executeControllerActionWithBgFallback(validatedAction, isAppForeground)
+            return BackgroundExecutionReport(
+                title = out.title,
+                detail = out.detail,
+                spokenReply = spokenReply.ifBlank { out.spokenResponse },
+                isError = out.verificationStatus == VerificationStatus.FAILED ||
+                    out.verificationStatus == VerificationStatus.BLOCKED,
+                needsAccessibilitySetup = out.verificationStatus == VerificationStatus.NEEDS_PERMISSION ||
+                    out.verificationStatus == VerificationStatus.RESTRICTED_BY_OS
+            )
+        }
+
         return when (actionType) {
-            "OPEN_APP" -> {
-                val out = executeControllerActionWithBgFallback(
-                    StructuredAction(
-                        AllowlistedActionId.OPEN_APP,
-                        ActionCategory.APP_CONTROL,
-                        mapOf("appName" to target),
-                        summary = "Open $target"
-                    ),
-                    isAppForeground = isAppForeground
-                )
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
-            }
-            "OPEN_WEBSITE" -> {
-                val out = controller.executeAction(
-                    StructuredAction(
-                        AllowlistedActionId.OPEN_WEBSITE,
-                        ActionCategory.UTILITY,
-                        mapOf("url" to target),
-                        summary = "Open $target"
-                    )
-                )
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
-            }
-            "WEB_SEARCH" -> {
-                val out = controller.executeAction(
-                    StructuredAction(
-                        AllowlistedActionId.WEB_SEARCH,
-                        ActionCategory.UTILITY,
-                        mapOf("query" to target),
-                        summary = "Web search $target"
-                    )
-                )
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
-            }
             "CLICK_TEXT" -> {
                 val ok = JarvisAccessibilityService.clickNodeByText(target)
                 BackgroundExecutionReport(
@@ -360,20 +341,8 @@ class JarvisBackgroundCoordinator(
                     spokenReply
                 )
             }
-            "GO_HOME" -> {
-                val out = controller.executeAction(
-                    StructuredAction(AllowlistedActionId.GO_HOME, ActionCategory.ACCESSIBILITY, summary = "Go Home")
-                )
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
-            }
             "GO_BACK" -> {
                 val out = controller.performAccessibilityAction("BACK")
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
-            }
-            "OPEN_RECENTS" -> {
-                val out = controller.executeAction(
-                    StructuredAction(AllowlistedActionId.OPEN_RECENTS, ActionCategory.ACCESSIBILITY, summary = "Open Recents")
-                )
                 BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
             }
             "READ_SCREEN" -> {
@@ -383,37 +352,6 @@ class JarvisBackgroundCoordinator(
                     detail = snap.visibleText.take(1500).ifBlank { "No visible readable text found." },
                     spokenReply = spokenReply
                 )
-            }
-            "TOGGLE_FLASHLIGHT" -> {
-                val state = !target.equals("off", true)
-                val out = controller.setFlashlight(state)
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
-            }
-            "SET_BRIGHTNESS" -> {
-                val pct = target.toIntOrNull() ?: 60
-                val out = controller.setBrightnessPercent(pct)
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
-            }
-            "ADJUST_VOLUME" -> {
-                val dir = if (target.contains("down", true)) "down" else if (target.contains("mute", true)) "mute" else "up"
-                val out = controller.executeAction(
-                    StructuredAction(AllowlistedActionId.ADJUST_VOLUME, ActionCategory.MEDIA, mapOf("direction" to dir), summary = "Adjust Volume")
-                )
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
-            }
-            "SET_ALARM" -> {
-                val parts = Regex("(\\d{1,2}):(\\d{2})").find(target)
-                val hr = parts?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 7
-                val min = parts?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-                val out = controller.executeAction(
-                    StructuredAction(
-                        AllowlistedActionId.SET_ALARM,
-                        ActionCategory.UTILITY,
-                        mapOf("hour" to hr.toString(), "minute" to min.toString(), "label" to "Jarvis Alarm"),
-                        summary = "Set Alarm"
-                    )
-                )
-                BackgroundExecutionReport(out.title, out.detail, spokenReply.ifBlank { out.spokenResponse })
             }
             "FIX_CODE_ON_SCREEN", "INSERT_TEXT" -> {
                 val payload = codeOrText.ifBlank { spokenReply }
@@ -450,25 +388,19 @@ class JarvisBackgroundCoordinator(
     ): com.example.model.ExecutionOutcome {
         if (action.actionId == AllowlistedActionId.OPEN_APP) {
             val appName = action.parameters["appName"].orEmpty()
-            val matched = controller.loadInstalledApps().firstOrNull {
-                it.appName.equals(appName, true) || it.appName.contains(appName, true)
-            }
-            val launchIntent = matched?.let {
-                context.packageManager.getLaunchIntentForPackage(it.packageName)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            }
-            if (launchIntent != null && !isAppForeground) {
+            val resolved = controller.resolveAppTarget(appName)
+            if (resolved != null && !isAppForeground) {
+                val launchIntent = resolved.launchIntent
                 val launchedViaAcc = JarvisAccessibilityService.isEnabled(context) &&
                     JarvisAccessibilityService.launchIntentFromAccessibility(launchIntent)
                 if (launchedViaAcc) {
                     return com.example.model.ExecutionOutcome(
                         actionId = AllowlistedActionId.OPEN_APP.name,
-                        title = "Opened ${matched.appName}",
-                        detail = "Launched ${matched.appName} via permitted Accessibility path.",
+                        title = "Opened ${resolved.appName}",
+                        detail = "Launched ${resolved.appName} via permitted Accessibility path.",
                         verificationStatus = VerificationStatus.VERIFIED,
-                        verifiedValue = matched.packageName,
-                        spokenResponse = "Opening ${matched.appName}."
+                        verifiedValue = resolved.packageName,
+                        spokenResponse = "Opening ${resolved.appName}."
                     )
                 }
                 val directOk = runCatching {
@@ -478,17 +410,25 @@ class JarvisBackgroundCoordinator(
                 if (!directOk) {
                     JarvisTaskNotifier.notifyOpenAppAction(
                         context = context,
-                        appName = matched.appName,
+                        appName = resolved.appName,
                         launchIntent = launchIntent
                     )
                     return com.example.model.ExecutionOutcome(
                         actionId = AllowlistedActionId.OPEN_APP.name,
-                        title = "Tap Notification to Open ${matched.appName}",
-                        detail = "Android restricted background launch. Posted a one-tap notification to open ${matched.appName}.",
+                        title = "Tap Notification to Open ${resolved.appName}",
+                        detail = "Android restricted background launch. Posted a one-tap notification to open ${resolved.appName}.",
                         verificationStatus = VerificationStatus.OPENED_SYSTEM_PANEL,
-                        spokenResponse = "Tap the Open button in your notification to launch ${matched.appName}."
+                        spokenResponse = "Tap the Open button in your notification to launch ${resolved.appName}."
                     )
                 }
+                return com.example.model.ExecutionOutcome(
+                    actionId = AllowlistedActionId.OPEN_APP.name,
+                    title = "Launched ${resolved.appName}",
+                    detail = "Started ${resolved.appName} (${resolved.packageName}).",
+                    verificationStatus = VerificationStatus.VERIFIED,
+                    verifiedValue = resolved.packageName,
+                    spokenResponse = "Opening ${resolved.appName}."
+                )
             }
         }
         return controller.executeAction(action)

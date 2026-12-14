@@ -1,5 +1,6 @@
 package com.example.controllers
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -106,21 +107,145 @@ class AppAndMediaController(
         }
     }
 
-    fun launchAppByName(nameQuery: String): ExecutionOutcome {
+    data class ResolvedAppTarget(
+        val appName: String,
+        val packageName: String,
+        val launchIntent: Intent
+    )
+
+    fun resolveAppTarget(rawQuery: String): ResolvedAppTarget? {
+        val cleaned = normalizeAppQuery(rawQuery)
+        if (cleaned.isBlank()) return null
+
         val apps = loadInstalledApps()
-        val exact = apps.firstOrNull { it.appName.equals(nameQuery, ignoreCase = true) }
-        val partial = exact ?: apps.firstOrNull { it.appName.contains(nameQuery, ignoreCase = true) }
-        return if (partial != null) {
-            launchPackage(partial.packageName, partial.appName)
-        } else {
-            ExecutionOutcome(
+        val directMatch = apps.firstOrNull { it.appName.equals(cleaned, ignoreCase = true) }
+            ?: apps.firstOrNull { it.appName.startsWith(cleaned, ignoreCase = true) }
+            ?: apps.firstOrNull { it.appName.contains(cleaned, ignoreCase = true) }
+            ?: run {
+                val tokens = cleaned.split(' ').filter { it.length >= 2 }
+                if (tokens.isNotEmpty()) {
+                    apps.firstOrNull { info ->
+                        val labelLower = info.appName.lowercase()
+                        tokens.all { tok -> labelLower.contains(tok) }
+                    } ?: apps.firstOrNull { info ->
+                        val labelLower = info.appName.lowercase()
+                        tokens.any { tok -> tok.length >= 4 && labelLower.contains(tok) }
+                    }
+                } else null
+            }
+
+        if (directMatch != null) {
+            val intent = context.packageManager.getLaunchIntentForPackage(directMatch.packageName)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return ResolvedAppTarget(directMatch.appName, directMatch.packageName, intent)
+            }
+        }
+
+        // Known alias -> package names & label synonyms
+        for (alias in APP_ALIAS_TABLE) {
+            if (alias.keywords.any { kw -> cleaned == kw || cleaned.contains(kw) }) {
+                for (pkg in alias.packages) {
+                    val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+                    if (intent != null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val label = apps.firstOrNull { it.packageName == pkg }?.appName ?: alias.displayName
+                        return ResolvedAppTarget(label, pkg, intent)
+                    }
+                }
+                val labelMatch = apps.firstOrNull { info ->
+                    val lbl = info.appName.lowercase()
+                    alias.labelHints.any { hint -> lbl.contains(hint) }
+                }
+                if (labelMatch != null) {
+                    val intent = context.packageManager.getLaunchIntentForPackage(labelMatch.packageName)
+                    if (intent != null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        return ResolvedAppTarget(labelMatch.appName, labelMatch.packageName, intent)
+                    }
+                }
+                if (alias.category != null) {
+                    val catIntent = runCatching {
+                        Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, alias.category).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }.getOrNull()
+                    if (catIntent != null && catIntent.resolveActivity(context.packageManager) != null) {
+                        return ResolvedAppTarget(alias.displayName, alias.category, catIntent)
+                    }
+                }
+            }
+        }
+
+        // Finally try package-name substring match (e.g. "vending", "chrome", "telegram")
+        val pkgMatch = apps.firstOrNull { it.packageName.lowercase().contains(cleaned.replace(" ", "")) }
+        if (pkgMatch != null) {
+            val intent = context.packageManager.getLaunchIntentForPackage(pkgMatch.packageName)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return ResolvedAppTarget(pkgMatch.appName, pkgMatch.packageName, intent)
+            }
+        }
+
+        return null
+    }
+
+    fun launchAppByName(nameQuery: String): ExecutionOutcome {
+        val cleaned = normalizeAppQuery(nameQuery)
+        when (cleaned) {
+            "settings", "phone settings", "system settings" -> {
+                val intent = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                return startSafeActivity(
+                    actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS.name,
+                    intent = intent,
+                    title = "Settings",
+                    detail = "Opened Android System Settings.",
+                    status = VerificationStatus.OPENED_SYSTEM_PANEL,
+                    spoken = "Opening Settings."
+                )
+            }
+            "camera", "selfie" -> return openCamera()
+            "gallery", "photos", "photo gallery", "album" -> return openGallery()
+            "maps", "google maps", "map", "navigation" -> return openMaps("")
+            "play store", "google play", "playstore", "app store" -> return openPlayStore("")
+            "files", "file manager", "my files" -> return openFiles(downloadsOnly = false)
+            "downloads", "download" -> return openFiles(downloadsOnly = true)
+            "clock", "timer", "timers", "stopwatch", "alarms" -> return openClock(timers = cleaned.contains("timer"))
+            "calculator", "calc" -> return openCalculator()
+            "calendar", "events", "schedule" -> return openCalendar()
+            "gmail", "email", "mail" -> return openEmail()
+            "phone", "dialer", "keypad" -> return openDialer()
+            "youtube", "yt" -> return openYouTube()
+        }
+
+        val resolved = resolveAppTarget(nameQuery)
+        if (resolved != null) {
+            return startSafeActivity(
                 actionId = AllowlistedActionId.OPEN_APP.name,
-                title = "Application Not Found",
-                detail = "No installed launcher app matched \"$nameQuery\".",
-                verificationStatus = VerificationStatus.FAILED,
-                spokenResponse = "I couldn't find an installed app named $nameQuery."
+                intent = resolved.launchIntent,
+                title = "Launched ${resolved.appName}",
+                detail = "Started ${resolved.appName} (${resolved.packageName}).",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening ${resolved.appName}."
             )
         }
+
+        return ExecutionOutcome(
+            actionId = AllowlistedActionId.OPEN_APP.name,
+            title = "Application Not Found",
+            detail = "No installed app matched \"${nameQuery.trim()}\". You can ask Jarvis to search it on Play Store.",
+            verificationStatus = VerificationStatus.FAILED,
+            spokenResponse = "I couldn't find an installed app named ${nameQuery.trim()}."
+        )
+    }
+
+    private fun normalizeAppQuery(raw: String): String {
+        return raw.trim()
+            .lowercase()
+            .replace(Regex("^(the|my|amar|amr|please|kindly|ekto|ektu)\\s+"), "")
+            .replace(Regex("\\s+(app|application|ta|ti|bhai|please)$"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     fun searchApps(query: String): ExecutionOutcome {
@@ -403,6 +528,359 @@ class AppAndMediaController(
         )
     }
 
+    fun openGallery(): ExecutionOutcome {
+        val photosPkgs = listOf(
+            "com.google.android.apps.photos",
+            "com.sec.android.gallery3d",
+            "com.miui.gallery",
+            "com.coloros.gallery3d",
+            "com.oneplus.gallery"
+        )
+        for (pkg in photosPkgs) {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return startSafeActivity(
+                    actionId = AllowlistedActionId.OPEN_GALLERY.name,
+                    intent = launch,
+                    title = "Gallery / Photos",
+                    detail = "Opened Gallery ($pkg).",
+                    status = VerificationStatus.VERIFIED,
+                    spoken = "Opening photos."
+                )
+            }
+        }
+        val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (catIntent.resolveActivity(context.packageManager) != null) {
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_GALLERY.name,
+                intent = catIntent,
+                title = "Gallery",
+                detail = "Opened device Gallery app.",
+                status = VerificationStatus.OPENED_SYSTEM_PANEL,
+                spoken = "Opening gallery."
+            )
+        }
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            type = "image/*"
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafeActivity(
+            actionId = AllowlistedActionId.OPEN_GALLERY.name,
+            intent = viewIntent,
+            title = "Gallery",
+            detail = "Opened Android photo viewer.",
+            status = VerificationStatus.OPENED_SYSTEM_PANEL,
+            spoken = "Opening gallery."
+        )
+    }
+
+    fun openMaps(query: String): ExecutionOutcome {
+        val clean = query.trim()
+        if (clean.isNotBlank()) {
+            val geoIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("geo:0,0?q=${Uri.encode(clean)}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val mapOk = runCatching {
+                context.startActivity(geoIntent)
+                true
+            }.getOrDefault(false)
+            if (mapOk) {
+                return ExecutionOutcome(
+                    actionId = AllowlistedActionId.OPEN_MAPS.name,
+                    title = "Maps Search",
+                    detail = "Opened Maps for \"$clean\".",
+                    verificationStatus = VerificationStatus.VERIFIED,
+                    verifiedValue = clean,
+                    spokenResponse = "Showing $clean on Maps."
+                )
+            }
+            return openWebsite("https://maps.google.com/?q=${Uri.encode(clean)}")
+        }
+        val mapsLaunch = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
+        if (mapsLaunch != null) {
+            mapsLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_MAPS.name,
+                intent = mapsLaunch,
+                title = "Google Maps",
+                detail = "Opened Google Maps.",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening Google Maps."
+            )
+        }
+        val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MAPS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (catIntent.resolveActivity(context.packageManager) != null) {
+            startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_MAPS.name,
+                intent = catIntent,
+                title = "Maps",
+                detail = "Opened Maps app.",
+                status = VerificationStatus.OPENED_SYSTEM_PANEL,
+                spoken = "Opening Maps."
+            )
+        } else {
+            openWebsite("https://maps.google.com")
+        }
+    }
+
+    fun openPlayStore(query: String): ExecutionOutcome {
+        val clean = query.trim()
+        if (clean.isNotBlank()) {
+            val marketIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("market://search?q=${Uri.encode(clean)}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val ok = runCatching {
+                context.startActivity(marketIntent)
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                return ExecutionOutcome(
+                    actionId = AllowlistedActionId.OPEN_PLAY_STORE.name,
+                    title = "Play Store Search",
+                    detail = "Searched Play Store for \"$clean\".",
+                    verificationStatus = VerificationStatus.VERIFIED,
+                    verifiedValue = clean,
+                    spokenResponse = "Searching Play Store for $clean."
+                )
+            }
+            return openWebsite("https://play.google.com/store/search?q=${Uri.encode(clean)}&c=apps")
+        }
+        val playLaunch = context.packageManager.getLaunchIntentForPackage("com.android.vending")
+        if (playLaunch != null) {
+            playLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_PLAY_STORE.name,
+                intent = playLaunch,
+                title = "Google Play Store",
+                detail = "Opened Google Play Store.",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening Play Store."
+            )
+        }
+        return openWebsite("https://play.google.com/store")
+    }
+
+    fun openFiles(downloadsOnly: Boolean = false): ExecutionOutcome {
+        if (downloadsOnly) {
+            val dlIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (dlIntent.resolveActivity(context.packageManager) != null) {
+                return startSafeActivity(
+                    actionId = AllowlistedActionId.OPEN_FILES.name,
+                    intent = dlIntent,
+                    title = "Downloads",
+                    detail = "Opened Android Downloads.",
+                    status = VerificationStatus.OPENED_SYSTEM_PANEL,
+                    spoken = "Opening Downloads."
+                )
+            }
+        }
+        val filePkgs = listOf(
+            "com.google.android.apps.nbu.files",
+            "com.sec.android.app.myfiles",
+            "com.mi.android.globalFileexplorer",
+            "com.android.documentsui",
+            "com.google.android.documentsui"
+        )
+        for (pkg in filePkgs) {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return startSafeActivity(
+                    actionId = AllowlistedActionId.OPEN_FILES.name,
+                    intent = launch,
+                    title = "File Manager",
+                    detail = "Opened Files app ($pkg).",
+                    status = VerificationStatus.VERIFIED,
+                    spoken = "Opening File Manager."
+                )
+            }
+        }
+        val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_FILES).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (catIntent.resolveActivity(context.packageManager) != null) {
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_FILES.name,
+                intent = catIntent,
+                title = "Files",
+                detail = "Opened system Files app.",
+                status = VerificationStatus.OPENED_SYSTEM_PANEL,
+                spoken = "Opening Files."
+            )
+        }
+        val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafeActivity(
+            actionId = AllowlistedActionId.OPEN_FILES.name,
+            intent = docIntent,
+            title = "Files Picker",
+            detail = "Opened Android document browser.",
+            status = VerificationStatus.OPENED_SYSTEM_PANEL,
+            spoken = "Opening Files."
+        )
+    }
+
+    fun openClock(timers: Boolean = false): ExecutionOutcome {
+        val action = if (timers && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            AlarmClock.ACTION_SHOW_TIMERS
+        } else {
+            AlarmClock.ACTION_SHOW_ALARMS
+        }
+        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        if (intent.resolveActivity(context.packageManager) != null) {
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_CLOCK.name,
+                intent = intent,
+                title = if (timers) "Clock Timers" else "Clock & Alarms",
+                detail = "Opened Android Clock app.",
+                status = VerificationStatus.OPENED_SYSTEM_PANEL,
+                spoken = "Opening Clock."
+            )
+        }
+        val clockPkg = listOf("com.google.android.deskclock", "com.sec.android.app.clockpackage", "com.android.deskclock")
+            .firstNotNullOfOrNull { pkg -> context.packageManager.getLaunchIntentForPackage(pkg) }
+        if (clockPkg != null) {
+            clockPkg.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_CLOCK.name,
+                intent = clockPkg,
+                title = "Clock",
+                detail = "Opened Clock app.",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening Clock."
+            )
+        }
+        return ExecutionOutcome(
+            actionId = AllowlistedActionId.OPEN_CLOCK.name,
+            title = "Clock Unavailable",
+            detail = "No Clock app handler found on device.",
+            verificationStatus = VerificationStatus.FAILED,
+            spokenResponse = "No Clock app found on this device."
+        )
+    }
+
+    fun openCalculator(): ExecutionOutcome {
+        val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (catIntent.resolveActivity(context.packageManager) != null) {
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_CALCULATOR.name,
+                intent = catIntent,
+                title = "Calculator",
+                detail = "Opened Calculator.",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening Calculator."
+            )
+        }
+        val resolved = resolveAppTarget("calculator")
+        if (resolved != null) {
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_CALCULATOR.name,
+                intent = resolved.launchIntent,
+                title = resolved.appName,
+                detail = "Opened ${resolved.appName}.",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening Calculator."
+            )
+        }
+        return ExecutionOutcome(
+            actionId = AllowlistedActionId.OPEN_CALCULATOR.name,
+            title = "Calculator Unavailable",
+            detail = "No Calculator app found on this device.",
+            verificationStatus = VerificationStatus.FAILED,
+            spokenResponse = "Calculator app was not found on this device."
+        )
+    }
+
+    fun openCalendar(): ExecutionOutcome {
+        val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (catIntent.resolveActivity(context.packageManager) != null) {
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_CALENDAR.name,
+                intent = catIntent,
+                title = "Calendar",
+                detail = "Opened Calendar.",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening Calendar."
+            )
+        }
+        val resolved = resolveAppTarget("calendar")
+        if (resolved != null) {
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_CALENDAR.name,
+                intent = resolved.launchIntent,
+                title = resolved.appName,
+                detail = "Opened ${resolved.appName}.",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening Calendar."
+            )
+        }
+        return ExecutionOutcome(
+            actionId = AllowlistedActionId.OPEN_CALENDAR.name,
+            title = "Calendar Unavailable",
+            detail = "No Calendar app found on this device.",
+            verificationStatus = VerificationStatus.FAILED,
+            spokenResponse = "Calendar app was not found on this device."
+        )
+    }
+
+    fun openEmail(): ExecutionOutcome {
+        val gmail = context.packageManager.getLaunchIntentForPackage("com.google.android.gm")
+        if (gmail != null) {
+            gmail.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_EMAIL.name,
+                intent = gmail,
+                title = "Gmail",
+                detail = "Opened Gmail.",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening Gmail."
+            )
+        }
+        val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startSafeActivity(
+            actionId = AllowlistedActionId.OPEN_EMAIL.name,
+            intent = catIntent,
+            title = "Email",
+            detail = "Opened Email app.",
+            status = VerificationStatus.OPENED_SYSTEM_PANEL,
+            spoken = "Opening Email."
+        )
+    }
+
+    fun openDialer(): ExecutionOutcome {
+        val intent = Intent(Intent.ACTION_DIAL).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        return startSafeActivity(
+            actionId = AllowlistedActionId.OPEN_APP.name,
+            intent = intent,
+            title = "Phone Dialer",
+            detail = "Opened Phone Dialer.",
+            status = VerificationStatus.OPENED_SYSTEM_PANEL,
+            spoken = "Opening Phone Dialer."
+        )
+    }
+
     fun startSafeActivity(
         actionId: String,
         intent: Intent,
@@ -439,5 +917,189 @@ class AppAndMediaController(
         drawable.setBounds(0, 0, canvas.width, canvas.height)
         drawable.draw(canvas)
         return bitmap
+    }
+
+    private data class AppAliasEntry(
+        val displayName: String,
+        val keywords: List<String>,
+        val packages: List<String>,
+        val labelHints: List<String> = emptyList(),
+        val category: String? = null
+    )
+
+    companion object {
+        private val APP_ALIAS_TABLE = listOf(
+            AppAliasEntry(
+                displayName = "WhatsApp",
+                keywords = listOf("whatsapp", "whats app", "wp", "wa"),
+                packages = listOf("com.whatsapp", "com.whatsapp.w4b"),
+                labelHints = listOf("whatsapp")
+            ),
+            AppAliasEntry(
+                displayName = "Facebook",
+                keywords = listOf("facebook", "fb", "facebook lite"),
+                packages = listOf("com.facebook.katana", "com.facebook.lite"),
+                labelHints = listOf("facebook")
+            ),
+            AppAliasEntry(
+                displayName = "Messenger",
+                keywords = listOf("messenger", "fb messenger"),
+                packages = listOf("com.facebook.orca", "com.facebook.mlite"),
+                labelHints = listOf("messenger")
+            ),
+            AppAliasEntry(
+                displayName = "Instagram",
+                keywords = listOf("instagram", "insta", "ig"),
+                packages = listOf("com.instagram.android", "com.instagram.lite"),
+                labelHints = listOf("instagram")
+            ),
+            AppAliasEntry(
+                displayName = "Telegram",
+                keywords = listOf("telegram", "tg"),
+                packages = listOf("org.telegram.messenger", "org.telegram.messenger.web"),
+                labelHints = listOf("telegram")
+            ),
+            AppAliasEntry(
+                displayName = "TikTok",
+                keywords = listOf("tiktok", "tik tok"),
+                packages = listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+                labelHints = listOf("tiktok")
+            ),
+            AppAliasEntry(
+                displayName = "X / Twitter",
+                keywords = listOf("twitter", "x app"),
+                packages = listOf("com.twitter.android"),
+                labelHints = listOf("twitter", "x")
+            ),
+            AppAliasEntry(
+                displayName = "Snapchat",
+                keywords = listOf("snapchat", "snap"),
+                packages = listOf("com.snapchat.android"),
+                labelHints = listOf("snapchat")
+            ),
+            AppAliasEntry(
+                displayName = "YouTube",
+                keywords = listOf("youtube", "yt"),
+                packages = listOf("com.google.android.youtube"),
+                labelHints = listOf("youtube")
+            ),
+            AppAliasEntry(
+                displayName = "YouTube Music",
+                keywords = listOf("youtube music", "yt music"),
+                packages = listOf("com.google.android.apps.youtube.music"),
+                labelHints = listOf("yt music", "youtube music")
+            ),
+            AppAliasEntry(
+                displayName = "Spotify",
+                keywords = listOf("spotify", "music"),
+                packages = listOf("com.spotify.music", "com.spotify.lite"),
+                labelHints = listOf("spotify", "music"),
+                category = Intent.CATEGORY_APP_MUSIC
+            ),
+            AppAliasEntry(
+                displayName = "Chrome",
+                keywords = listOf("chrome", "browser", "google chrome", "internet"),
+                packages = listOf("com.android.chrome", "com.sec.android.app.sbrowser", "org.mozilla.firefox", "com.brave.browser"),
+                labelHints = listOf("chrome", "browser", "internet"),
+                category = Intent.CATEGORY_APP_BROWSER
+            ),
+            AppAliasEntry(
+                displayName = "Gmail",
+                keywords = listOf("gmail", "email", "mail"),
+                packages = listOf("com.google.android.gm"),
+                labelHints = listOf("gmail", "mail"),
+                category = Intent.CATEGORY_APP_EMAIL
+            ),
+            AppAliasEntry(
+                displayName = "Google Maps",
+                keywords = listOf("maps", "google maps", "map", "navigation"),
+                packages = listOf("com.google.android.apps.maps"),
+                labelHints = listOf("maps"),
+                category = Intent.CATEGORY_APP_MAPS
+            ),
+            AppAliasEntry(
+                displayName = "Google Play Store",
+                keywords = listOf("play store", "google play", "playstore", "store"),
+                packages = listOf("com.android.vending"),
+                labelHints = listOf("play store")
+            ),
+            AppAliasEntry(
+                displayName = "Photos / Gallery",
+                keywords = listOf("gallery", "photos", "google photos", "photo", "pictures"),
+                packages = listOf("com.google.android.apps.photos", "com.sec.android.gallery3d", "com.miui.gallery"),
+                labelHints = listOf("photos", "gallery"),
+                category = Intent.CATEGORY_APP_GALLERY
+            ),
+            AppAliasEntry(
+                displayName = "Files",
+                keywords = listOf("files", "file manager", "my files", "explorer"),
+                packages = listOf("com.google.android.apps.nbu.files", "com.sec.android.app.myfiles", "com.mi.android.globalFileexplorer", "com.android.documentsui"),
+                labelHints = listOf("files", "my files", "file manager"),
+                category = Intent.CATEGORY_APP_FILES
+            ),
+            AppAliasEntry(
+                displayName = "Messages",
+                keywords = listOf("messages", "sms", "text", "messaging"),
+                packages = listOf("com.google.android.apps.messaging", "com.samsung.android.messaging"),
+                labelHints = listOf("messages", "messaging"),
+                category = Intent.CATEGORY_APP_MESSAGING
+            ),
+            AppAliasEntry(
+                displayName = "Calculator",
+                keywords = listOf("calculator", "calc"),
+                packages = listOf("com.google.android.calculator", "com.sec.android.app.popupcalculator", "com.miui.calculator"),
+                labelHints = listOf("calculator"),
+                category = Intent.CATEGORY_APP_CALCULATOR
+            ),
+            AppAliasEntry(
+                displayName = "Calendar",
+                keywords = listOf("calendar"),
+                packages = listOf("com.google.android.calendar", "com.samsung.android.calendar"),
+                labelHints = listOf("calendar"),
+                category = Intent.CATEGORY_APP_CALENDAR
+            ),
+            AppAliasEntry(
+                displayName = "Clock",
+                keywords = listOf("clock", "timer", "stopwatch"),
+                packages = listOf("com.google.android.deskclock", "com.sec.android.app.clockpackage", "com.android.deskclock"),
+                labelHints = listOf("clock")
+            ),
+            AppAliasEntry(
+                displayName = "Google",
+                keywords = listOf("google", "google app"),
+                packages = listOf("com.google.android.googlequicksearchbox"),
+                labelHints = listOf("google")
+            ),
+            AppAliasEntry(
+                displayName = "Discord",
+                keywords = listOf("discord"),
+                packages = listOf("com.discord"),
+                labelHints = listOf("discord")
+            ),
+            AppAliasEntry(
+                displayName = "Netflix",
+                keywords = listOf("netflix"),
+                packages = listOf("com.netflix.mediaclient"),
+                labelHints = listOf("netflix")
+            ),
+            AppAliasEntry(
+                displayName = "Zoom",
+                keywords = listOf("zoom"),
+                packages = listOf("us.zoom.videomeetings"),
+                labelHints = listOf("zoom")
+            ),
+            AppAliasEntry(
+                displayName = "Bkash",
+                keywords = listOf("bkash", "b kash"),
+                packages = listOf("com.bKash.customerapp"),
+                labelHints = listOf("bkash")
+            ),
+            AppAliasEntry(
+                displayName = "Nagad",
+                keywords = listOf("nagad", "nogod"),
+                packages = listOf("com.konasl.nagad"),
+                labelHints = listOf("nagad")
+            )
+        )
     }
 }

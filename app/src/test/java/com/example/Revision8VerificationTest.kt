@@ -446,4 +446,17 @@ class Revision8VerificationTest {
         assertEquals(true, alwaysListenSet)
         assertEquals(false, msgConfirmSet)
     }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun mainActivity_usesAdjustResizeForCleanKeyboardInsets() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val component = android.content.ComponentName(context.packageName, "com.example.MainActivity")
+        val activityInfo = context.packageManager.getActivityInfo(component, 0)
+        val adjustMode = activityInfo.softInputMode and android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        assertEquals(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+            adjustMode
+        )
+    }
 }

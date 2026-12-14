@@ -48,7 +48,9 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
 
         val cleaned = raw
             .lowercase()
-            .replace(Regex("^(hey\\s+|ok\\s+)?jarvis[,:\\s]*"), "")
+            .replace(Regex("^(hey\\s+|ok\\s+|hi\\s+|hello\\s+)?jarvis[,:\\s]*"), "")
+            .trim()
+            .trimEnd('.', '!', '?', '।')
             .trim()
 
         val (intentLabel, action, reply) = mapSampleIntent(cleaned, raw)
@@ -84,10 +86,60 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
         )
     }
 
+    private fun extractOpenTarget(cleaned: String): String? {
+        if (cleaned.isBlank()) return null
+        val isMultiStep = Regex("\\b(and|then|ar|tarpor|এবং|তারপর)\\b").containsMatchIn(cleaned) &&
+            Regex("\\b(open|launch|kholo|search|type|write|click|tap|send|play)\\b")
+                .findAll(cleaned)
+                .count() >= 2
+        if (isMultiStep) return null
+
+        val normalized = cleaned
+            .replace(Regex("^(amake|amar|amr|tumi|apni|please|kindly|ektu|ekto|bhai|দয়া করে|আমার|আমাকে|তুমি)\\s+"), "")
+            .trim()
+
+        val prefixMatch = Regex("^(open|launch|start|run|kholo|khule dao|khulun|chalu koro|chalao|go to|visit|খোলো|খুলে দাও|খুলুন|ওপেন করো|চালু করো)\\s+(.+)$")
+            .find(normalized)
+        if (prefixMatch != null) {
+            return prefixMatch.groupValues[2]
+                .replace(Regex("\\s+(koro|kor|please|dao|ektu)$"), "")
+                .trim()
+                .ifBlank { null }
+        }
+
+        val suffixMatch = Regex("^(.+?)\\s+(open koro|open kor|open|launch koro|launch|chalu koro|chalao|kholo|khule dao|khulun|e jao|ta kholo|খোলো|খুলে দাও|খুলুন|ওপেন করো|চালু করো|চালাও)$")
+            .find(normalized)
+        if (suffixMatch != null) {
+            return suffixMatch.groupValues[1]
+                .replace(Regex("^(amake|amar|amr|tumi|please)\\s+"), "")
+                .trim()
+                .ifBlank { null }
+        }
+
+        return null
+    }
+
+    private fun isQuestionAboutFeature(raw: String, cleaned: String): Boolean {
+        if (raw.contains('?')) return true
+        return Regex("\\b(how to|how do|what is|why |keno|kivabe|কিভাবে|কেন)\\b").containsMatchIn(cleaned)
+    }
+
     private fun mapSampleIntent(
         cleaned: String,
         original: String
     ): Triple<String, StructuredAction?, String> {
+        val openTarget = extractOpenTarget(cleaned)
+        val isQuestion = isQuestionAboutFeature(original, cleaned)
+
+        // If the user is asking a how/why/what question (unless explicit direct "open ..."), let Gemini Chat answer
+        if (isQuestion && openTarget == null && !cleaned.startsWith("battery") && !cleaned.contains("battery status")) {
+            return Triple(
+                "UNMAPPED_COMMAND",
+                null,
+                "Delegating question to Gemini Chat."
+            )
+        }
+
         return when {
             // Battery & Device Telemetry
             cleaned.contains("battery") && (cleaned.contains("saver") || cleaned.contains("settings")) ->
@@ -101,6 +153,21 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Opening Battery Saver settings."
                 )
 
+            cleaned.contains("battery") && (cleaned.contains("usage") || cleaned.contains("health")) ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.intent.action.POWER_USAGE_SUMMARY",
+                            "title" to "Battery Usage Settings"
+                        ),
+                        summary = "Open Battery Usage settings"
+                    ),
+                    "Opening Battery Usage settings."
+                )
+
             cleaned.contains("battery") ->
                 Triple(
                     "QUERY_BATTERY_STATUS",
@@ -112,7 +179,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Checking battery telemetry."
                 )
 
-            cleaned.contains("status") || cleaned.contains("telemetry") || cleaned.contains("report") ->
+            cleaned == "status" || cleaned.contains("device status") || cleaned.contains("telemetry") || cleaned.contains("status report") ->
                 Triple(
                     "DEVICE_STATUS_REPORT",
                     StructuredAction(
@@ -124,9 +191,12 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 )
 
             // Flashlight
-            cleaned.contains("flashlight") || cleaned.contains("torch") -> {
-                val turnOff = cleaned.contains("off") || cleaned.contains("disable")
-                val turnOn = cleaned.contains("on") || cleaned.contains("enable")
+            cleaned.contains("flashlight") || cleaned.contains("torch") ||
+                cleaned.contains("টর্চ") || cleaned.contains("ফ্ল্যাশ") -> {
+                val turnOff = cleaned.contains("off") || cleaned.contains("disable") ||
+                    cleaned.contains("বন্ধ") || cleaned.contains("অফ")
+                val turnOn = cleaned.contains("on") || cleaned.contains("enable") ||
+                    cleaned.contains("অন") || cleaned.contains("চালু") || cleaned.contains("জ্বালাও")
                 val state = when {
                     turnOff -> "off"
                     turnOn -> "on"
@@ -187,6 +257,21 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
             }
 
             // Do Not Disturb
+            cleaned.contains("do not disturb settings") || cleaned.contains("dnd settings") || cleaned.contains("dnd access") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS",
+                            "title" to "Do Not Disturb Access"
+                        ),
+                        summary = "Open Do Not Disturb Access settings"
+                    ),
+                    "Opening Do Not Disturb settings."
+                )
+
             cleaned.contains("do not disturb") || cleaned.contains("dnd") -> {
                 val disable = cleaned.contains("off") || cleaned.contains("disable") || cleaned.contains("turn off")
                 val mode = if (disable) "off" else "on"
@@ -223,7 +308,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 )
             }
 
-            // Settings panels
+            // Dedicated Android System Settings Pages (all open via zero-risk system Intents)
             cleaned.contains("wifi") || cleaned.contains("wi-fi") ->
                 Triple(
                     "OPEN_WIFI_SETTINGS",
@@ -257,7 +342,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Opening Mobile Data settings."
                 )
 
-            cleaned.contains("airplane") ->
+            cleaned.contains("airplane") || cleaned.contains("flight mode") ->
                 Triple(
                     "OPEN_AIRPLANE_SETTINGS",
                     StructuredAction(
@@ -268,7 +353,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Opening Airplane mode settings."
                 )
 
-            cleaned.contains("screen timeout") || cleaned.contains("sleep") ->
+            cleaned.contains("screen timeout") || cleaned.contains("sleep setting") ->
                 Triple(
                     "OPEN_SCREEN_TIMEOUT_SETTINGS",
                     StructuredAction(
@@ -279,7 +364,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Opening screen timeout settings."
                 )
 
-            cleaned.contains("sound") ->
+            cleaned.contains("sound setting") || cleaned == "sound" || openTarget == "sound" ->
                 Triple(
                     "OPEN_SOUND_SETTINGS",
                     StructuredAction(
@@ -290,7 +375,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Opening Sound settings."
                 )
 
-            cleaned.contains("display") ->
+            cleaned.contains("display setting") || cleaned == "display" || openTarget == "display" ->
                 Triple(
                     "OPEN_DISPLAY_SETTINGS",
                     StructuredAction(
@@ -301,7 +386,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Opening Display settings."
                 )
 
-            cleaned.contains("location") || cleaned.contains("gps") ->
+            cleaned.contains("location") || cleaned.contains("gps setting") ->
                 Triple(
                     "OPEN_LOCATION_SETTINGS",
                     StructuredAction(
@@ -337,37 +422,265 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 )
             }
 
+            cleaned.contains("developer option") || cleaned.contains("developer setting") || cleaned.contains("usb debugging") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.APPLICATION_DEVELOPMENT_SETTINGS",
+                            "title" to "Developer Options"
+                        ),
+                        summary = "Open Developer Options"
+                    ),
+                    "Opening Developer Options."
+                )
+
+            cleaned.contains("storage setting") || openTarget?.contains("storage") == true || cleaned.contains("স্টোরেজ") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.INTERNAL_STORAGE_SETTINGS",
+                            "title" to "Storage Settings"
+                        ),
+                        summary = "Open Storage settings"
+                    ),
+                    "Opening Storage settings."
+                )
+
+            cleaned.contains("security setting") || openTarget == "security" || openTarget == "security settings" ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.SECURITY_SETTINGS",
+                            "title" to "Security Settings"
+                        ),
+                        summary = "Open Security settings"
+                    ),
+                    "Opening Security settings."
+                )
+
+            cleaned.contains("privacy setting") || openTarget == "privacy" || openTarget == "privacy settings" ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.PRIVACY_SETTINGS",
+                            "title" to "Privacy Settings"
+                        ),
+                        summary = "Open Privacy settings"
+                    ),
+                    "Opening Privacy settings."
+                )
+
+            cleaned.contains("accessibility") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.ACCESSIBILITY_SETTINGS",
+                            "title" to "Accessibility Settings"
+                        ),
+                        summary = "Open Accessibility settings"
+                    ),
+                    "Opening Accessibility settings."
+                )
+
+            cleaned.contains("manage app") || cleaned.contains("apps setting") || cleaned.contains("app manager") ||
+                cleaned.contains("application setting") || openTarget == "all apps" || openTarget == "apps" ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.MANAGE_ALL_APPLICATIONS_SETTINGS",
+                            "title" to "Apps & App Manager"
+                        ),
+                        summary = "Open Installed Apps settings"
+                    ),
+                    "Opening Apps settings."
+                )
+
+            cleaned.contains("default app") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.MANAGE_DEFAULT_APPS_SETTINGS",
+                            "title" to "Default Apps Settings"
+                        ),
+                        summary = "Open Default Apps settings"
+                    ),
+                    "Opening Default Apps settings."
+                )
+
+            cleaned.contains("date and time") || cleaned.contains("date time") || cleaned.contains("time setting") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.DATE_SETTINGS",
+                            "title" to "Date & Time Settings"
+                        ),
+                        summary = "Open Date & Time settings"
+                    ),
+                    "Opening Date and Time settings."
+                )
+
+            cleaned.contains("language setting") || cleaned.contains("keyboard setting") || openTarget == "language" || openTarget == "keyboard settings" ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to if (cleaned.contains("keyboard")) "android.settings.INPUT_METHOD_SETTINGS" else "android.settings.LOCALE_SETTINGS",
+                            "title" to if (cleaned.contains("keyboard")) "Keyboard & Input Settings" else "Language Settings"
+                        ),
+                        summary = "Open Language / Input settings"
+                    ),
+                    "Opening Language settings."
+                )
+
+            cleaned.contains("about phone") || cleaned.contains("about device") || cleaned.contains("device info") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.DEVICE_INFO_SETTINGS",
+                            "title" to "About Phone"
+                        ),
+                        summary = "Open About Phone settings"
+                    ),
+                    "Opening About Phone."
+                )
+
+            cleaned.contains("nfc") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.NFC_SETTINGS",
+                            "title" to "NFC Settings"
+                        ),
+                        summary = "Open NFC settings"
+                    ),
+                    "Opening NFC settings."
+                )
+
+            cleaned.contains("screen cast") || openTarget == "cast" || cleaned.contains("wireless display") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.CAST_SETTINGS",
+                            "title" to "Cast / Wireless Display"
+                        ),
+                        summary = "Open Cast settings"
+                    ),
+                    "Opening Cast settings."
+                )
+
+            cleaned.contains("notification setting") || cleaned.contains("notifications setting") ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.ALL_APPS_NOTIFICATION_SETTINGS",
+                            "title" to "Notification Settings"
+                        ),
+                        summary = "Open Notification settings"
+                    ),
+                    "Opening Notification settings."
+                )
+
+            openTarget in setOf("settings", "setting", "phone settings", "system settings", "সেটিংস") ||
+                cleaned == "settings" || cleaned == "open settings" || cleaned == "settings kholo" ->
+                Triple(
+                    "OPEN_SYSTEM_SETTINGS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_SYSTEM_SETTINGS,
+                        category = ActionCategory.SETTINGS,
+                        parameters = mapOf(
+                            "settingsAction" to "android.settings.SETTINGS",
+                            "title" to "System Settings"
+                        ),
+                        summary = "Open Android System Settings"
+                    ),
+                    "Opening System Settings."
+                )
+
             // Alarm
             cleaned.contains("alarm") -> {
                 val timeMatch = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?").find(cleaned)
-                var hour = timeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 7
-                val minute = timeMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-                val amPm = timeMatch?.groupValues?.getOrNull(3).orEmpty()
-                if (amPm == "pm" && hour in 1..11) hour += 12
-                if (amPm == "am" && hour == 12) hour = 0
-                hour = hour.coerceIn(0, 23)
-                Triple(
-                    "SET_ALARM",
-                    StructuredAction(
-                        actionId = AllowlistedActionId.SET_ALARM,
-                        category = ActionCategory.UTILITY,
-                        parameters = mapOf(
-                            "hour" to hour.toString(),
-                            "minute" to minute.toString(),
-                            "label" to "Jarvis Alarm"
+                if (timeMatch == null && (openTarget != null || cleaned.contains("alarms"))) {
+                    Triple(
+                        "OPEN_CLOCK",
+                        StructuredAction(
+                            actionId = AllowlistedActionId.OPEN_CLOCK,
+                            category = ActionCategory.UTILITY,
+                            parameters = mapOf("timers" to "false"),
+                            summary = "Open Clock & Alarms"
                         ),
-                        summary = String.format("Set alarm for %02d:%02d", hour, minute)
-                    ),
-                    String.format("Setting alarm for %02d:%02d.", hour, minute)
-                )
+                        "Opening Clock and Alarms."
+                    )
+                } else {
+                    var hour = timeMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 7
+                    val minute = timeMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                    val amPm = timeMatch?.groupValues?.getOrNull(3).orEmpty()
+                    if (amPm == "pm" && hour in 1..11) hour += 12
+                    if (amPm == "am" && hour == 12) hour = 0
+                    hour = hour.coerceIn(0, 23)
+                    Triple(
+                        "SET_ALARM",
+                        StructuredAction(
+                            actionId = AllowlistedActionId.SET_ALARM,
+                            category = ActionCategory.UTILITY,
+                            parameters = mapOf(
+                                "hour" to hour.toString(),
+                                "minute" to minute.toString(),
+                                "label" to "Jarvis Alarm"
+                            ),
+                            summary = String.format("Set alarm for %02d:%02d", hour, minute)
+                        ),
+                        String.format("Setting alarm for %02d:%02d.", hour, minute)
+                    )
+                }
             }
 
             // YouTube & Media
-            cleaned.contains("youtube") && cleaned.contains("search") -> {
+            cleaned.contains("youtube") && (cleaned.contains("search") || cleaned.contains("chalao") || cleaned.contains("dekhao")) -> {
                 val query = cleaned
-                    .substringAfter("search", "")
+                    .substringAfter("search", cleaned)
                     .replace("youtube", "")
                     .replace("for", "")
+                    .replace("e ", " ")
+                    .replace("chalao", "")
+                    .replace("dekhao", "")
                     .trim()
                     .ifBlank { "technology news" }
                 Triple(
@@ -382,7 +695,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 )
             }
 
-            cleaned.contains("youtube") ->
+            cleaned.contains("youtube") && (openTarget != null || cleaned == "youtube") ->
                 Triple(
                     "OPEN_YOUTUBE",
                     StructuredAction(
@@ -393,7 +706,9 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Opening YouTube."
                 )
 
-            cleaned.contains("play") || cleaned.contains("pause") || cleaned.contains("resume") ->
+            cleaned == "play" || cleaned == "pause" || cleaned == "resume" ||
+                cleaned.contains("play music") || cleaned.contains("pause music") ||
+                cleaned.contains("play media") || cleaned.contains("pause media") ->
                 Triple(
                     "MEDIA_PLAY_PAUSE",
                     StructuredAction(
@@ -426,6 +741,126 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Returning to previous track."
                 )
 
+            // Play Store (launch or search)
+            cleaned.contains("play store") || cleaned.contains("playstore") || cleaned.contains("google play") -> {
+                val query = cleaned
+                    .replace(Regex("^(open|launch|search|kholo)\\s+"), "")
+                    .replace("google play store", "")
+                    .replace("play store", "")
+                    .replace("playstore", "")
+                    .replace("google play", "")
+                    .trim()
+                    .replace(Regex("^(for|search|theke|e)\\s+"), "")
+                    .replace(Regex("\\s+(open|kholo|koro|open koro)$"), "")
+                    .trim()
+                Triple(
+                    "OPEN_PLAY_STORE",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_PLAY_STORE,
+                        category = ActionCategory.APP_CONTROL,
+                        parameters = mapOf("query" to query),
+                        summary = if (query.isBlank()) "Open Google Play Store" else "Search Play Store for \"$query\""
+                    ),
+                    if (query.isBlank()) "Opening Google Play Store." else "Searching Play Store for $query."
+                )
+            }
+
+            // Google Maps (launch or search location)
+            cleaned.contains("google maps") || openTarget?.startsWith("map") == true ||
+                Regex("^(maps|map)\\b").containsMatchIn(cleaned) -> {
+                val query = (openTarget ?: cleaned)
+                    .replace(Regex("^(google maps|maps|map)\\s*(for|e|search|navigate to)?\\s*"), "")
+                    .trim()
+                Triple(
+                    "OPEN_MAPS",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_MAPS,
+                        category = ActionCategory.UTILITY,
+                        parameters = mapOf("query" to query),
+                        summary = if (query.isBlank()) "Open Google Maps" else "Open Maps for \"$query\""
+                    ),
+                    if (query.isBlank()) "Opening Google Maps." else "Showing $query on Google Maps."
+                )
+            }
+
+            // Gallery / Photos
+            openTarget in setOf("gallery", "photos", "google photos", "photo gallery", "album", "গ্যালারি") ||
+                cleaned in setOf("gallery", "open gallery", "gallery kholo", "photos kholo", "গ্যালারি খোলো") ->
+                Triple(
+                    "OPEN_GALLERY",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_GALLERY,
+                        category = ActionCategory.APP_CONTROL,
+                        summary = "Open Photos / Gallery"
+                    ),
+                    "Opening Gallery."
+                )
+
+            // Files / Downloads
+            openTarget in setOf("files", "file manager", "my files", "downloads", "download", "ফাইল", "ডাউনলোড") ||
+                cleaned in setOf("files", "file manager", "my files", "downloads") -> {
+                val isDownloads = cleaned.contains("download") || cleaned.contains("ডাউনলোড")
+                Triple(
+                    "OPEN_FILES",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_FILES,
+                        category = ActionCategory.UTILITY,
+                        parameters = mapOf("downloads" to isDownloads.toString()),
+                        summary = if (isDownloads) "Open Downloads" else "Open File Manager"
+                    ),
+                    if (isDownloads) "Opening Downloads." else "Opening File Manager."
+                )
+            }
+
+            // Clock / Timer / Stopwatch
+            openTarget in setOf("clock", "timer", "timers", "stopwatch", "ঘড়ি") ->
+                Triple(
+                    "OPEN_CLOCK",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_CLOCK,
+                        category = ActionCategory.UTILITY,
+                        parameters = mapOf("timers" to cleaned.contains("timer").toString()),
+                        summary = "Open Clock"
+                    ),
+                    "Opening Clock."
+                )
+
+            // Calculator
+            openTarget in setOf("calculator", "calc", "ক্যালকুলেটর") || cleaned == "calculator" ->
+                Triple(
+                    "OPEN_CALCULATOR",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_CALCULATOR,
+                        category = ActionCategory.UTILITY,
+                        summary = "Open Calculator"
+                    ),
+                    "Opening Calculator."
+                )
+
+            // Calendar
+            openTarget in setOf("calendar", "ক্যালেন্ডার") || cleaned == "calendar" ->
+                Triple(
+                    "OPEN_CALENDAR",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_CALENDAR,
+                        category = ActionCategory.UTILITY,
+                        summary = "Open Calendar"
+                    ),
+                    "Opening Calendar."
+                )
+
+            // Email / Gmail
+            openTarget in setOf("gmail", "email", "mail", "ইমেইল") || cleaned == "gmail" ->
+                Triple(
+                    "OPEN_EMAIL",
+                    StructuredAction(
+                        actionId = AllowlistedActionId.OPEN_EMAIL,
+                        category = ActionCategory.COMMUNICATION,
+                        summary = "Open Gmail / Email"
+                    ),
+                    "Opening Email."
+                )
+
             // Accessibility / Home / Recents
             cleaned == "go home" || cleaned.contains("home screen") ->
                 Triple(
@@ -438,7 +873,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Returning to home screen."
                 )
 
-            cleaned.contains("recent") ->
+            cleaned.contains("recent apps") || cleaned == "recents" || openTarget == "recents" ->
                 Triple(
                     "OPEN_RECENTS",
                     StructuredAction(
@@ -450,7 +885,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 )
 
             // Communication
-            cleaned.startsWith("call ") || cleaned.contains("call ") -> {
+            cleaned.startsWith("call ") -> {
                 val target = cleaned.substringAfter("call ").trim().ifBlank { "selected contact" }
                 Triple(
                     "CALL_CONTACT",
@@ -481,7 +916,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 )
             }
 
-            cleaned.contains("whatsapp") ->
+            openTarget == "whatsapp" || cleaned == "whatsapp" ->
                 Triple(
                     "OPEN_WHATSAPP",
                     StructuredAction(
@@ -492,7 +927,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Opening WhatsApp."
                 )
 
-            cleaned.contains("contact") ->
+            openTarget in setOf("contacts", "contact") || cleaned == "open contacts" || cleaned == "contacts" ->
                 Triple(
                     "OPEN_CONTACTS",
                     StructuredAction(
@@ -517,7 +952,7 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 )
             }
 
-            cleaned.contains("notification") ->
+            cleaned.contains("read notification") || cleaned.contains("check notification") ->
                 Triple(
                     "READ_NOTIFICATIONS",
                     StructuredAction(
@@ -528,7 +963,9 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Checking captured notifications."
                 )
 
-            cleaned.contains("camera") || cleaned.contains("ক্যামেরা") || cleaned.contains("कैमरा") ->
+            openTarget in setOf("camera", "ক্যামেরা") ||
+                cleaned in setOf("camera", "ক্যামেরা খোলো", "ক্যামেরা") ||
+                cleaned.contains("ক্যামেরা খোলো") || cleaned.contains("कैमरा") ->
                 Triple(
                     "OPEN_CAMERA",
                     StructuredAction(
@@ -539,37 +976,18 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                     "Launching Camera."
                 )
 
-            cleaned.contains("টর্চ") || cleaned.contains("ফ্ল্যাশ") -> {
-                val off = cleaned.contains("বন্ধ") || cleaned.contains("অফ") || cleaned.contains("off")
-                val state = if (off) "off" else "on"
-                Triple(
-                    "CONTROL_FLASHLIGHT",
-                    StructuredAction(
-                        actionId = AllowlistedActionId.TOGGLE_FLASHLIGHT,
-                        category = ActionCategory.SETTINGS,
-                        parameters = mapOf("state" to state),
-                        summary = "Set flashlight state: $state"
-                    ),
-                    "Flashlight $state."
-                )
-            }
-
-            (cleaned.startsWith("open ") || cleaned.startsWith("go to ") || cleaned.startsWith("visit ")) &&
-                (cleaned.contains("http://") || cleaned.contains("https://") ||
-                    Regex("\\b[a-z0-9-]+\\.(com|org|net|io|dev|in|bd|ai|co)\\b").containsMatchIn(cleaned)) -> {
-                val targetUrl = original
-                    .replace(Regex("^(hey\\s+|ok\\s+)?jarvis[,:\\s]*", RegexOption.IGNORE_CASE), "")
-                    .replace(Regex("^(open|go to|visit)\\s+", RegexOption.IGNORE_CASE), "")
-                    .trim()
+            openTarget != null &&
+                (openTarget.contains("http://") || openTarget.contains("https://") ||
+                    Regex("\\b[a-z0-9-]+\\.(com|org|net|io|dev|in|bd|ai|co)\\b").containsMatchIn(openTarget)) -> {
                 Triple(
                     "OPEN_WEBSITE",
                     StructuredAction(
                         actionId = AllowlistedActionId.OPEN_WEBSITE,
                         category = ActionCategory.UTILITY,
-                        parameters = mapOf("url" to targetUrl),
-                        summary = "Open website: $targetUrl"
+                        parameters = mapOf("url" to openTarget),
+                        summary = "Open website: $openTarget"
                     ),
-                    "Opening $targetUrl."
+                    "Opening $openTarget."
                 )
             }
 
@@ -591,20 +1009,16 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 )
             }
 
-            cleaned.startsWith("open ") || cleaned.startsWith("launch ") -> {
-                val appQuery = cleaned
-                    .removePrefix("open ")
-                    .removePrefix("launch ")
-                    .trim()
+            openTarget != null -> {
                 Triple(
                     "OPEN_APP",
                     StructuredAction(
                         actionId = AllowlistedActionId.OPEN_APP,
                         category = ActionCategory.APP_CONTROL,
-                        parameters = mapOf("appName" to appQuery),
-                        summary = "Launch installed app: $appQuery"
+                        parameters = mapOf("appName" to openTarget),
+                        summary = "Launch installed app: $openTarget"
                     ),
-                    "Searching and launching $appQuery."
+                    "Searching and launching $openTarget."
                 )
             }
 
