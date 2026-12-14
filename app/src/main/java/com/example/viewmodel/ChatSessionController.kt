@@ -8,6 +8,7 @@ import com.example.ai.AiStreamEvent
 import com.example.ai.ChatTurn
 import com.example.ai.DEFAULT_GEMINI_TIMEOUT_MS
 import com.example.ai.GeminiAiRepository
+import com.example.ai.PhoneticBanglaTransliterator
 import com.example.ai.SpeedMode
 import com.example.coding.CodingStudioController
 import com.example.coding.StudioLanguage
@@ -338,11 +339,20 @@ class ChatSessionController(
             val modelDisplayLabel = modelManager.state.value.activeModelDisplayName.ifBlank { "Gemini Auto" }
             prefsRepo.incrementRequestCount()
 
+            val convertedPair = PhoneticBanglaTransliterator.formatUserPromptWithPhoneticHint(
+                rawUserInput = req.prompt,
+                phoneticBanglaEnabled = prefs.phoneticBanglaModeEnabled
+            )
+            val effectiveUserPrompt = convertedPair.first
+
             val fullPromptForAi = buildString {
-                if (tool.promptTemplate.isNotBlank() && !req.prompt.startsWith(tool.promptTemplate)) {
+                if (tool.promptTemplate.isNotBlank() && !effectiveUserPrompt.startsWith(tool.promptTemplate)) {
                     append(tool.promptTemplate)
                 }
-                append(req.prompt.ifBlank { "Analyze the attached input thoroughly." })
+                append(effectiveUserPrompt.ifBlank { "Analyze the attached input thoroughly." })
+                if (convertedPair.second != null) {
+                    append("\n[Original phonetic input: ${convertedPair.second}]")
+                }
                 if (req.attachmentTextContext.isNotBlank()) {
                     append("\n\nAttached Document (${req.attachmentLabel}):\n")
                     append(req.attachmentTextContext.take(6000))
@@ -350,8 +360,11 @@ class ChatSessionController(
             }
 
             if (persistUserTurn) {
+                val persistedReq = if (convertedPair.first != req.prompt && prefs.phoneticBanglaModeEnabled) {
+                    req.copy(prompt = "${convertedPair.first}\n(${req.prompt})")
+                } else req
                 withContext(Dispatchers.IO) {
-                    persistUserMessageIfAllowed(req, modelDisplayLabel)
+                    persistUserMessageIfAllowed(persistedReq, modelDisplayLabel)
                 }
             }
 
@@ -378,7 +391,9 @@ class ChatSessionController(
                 language = prefs.language,
                 subject = tool.title,
                 speedMode = prefs.speedMode,
-                masterPrompt = prefs.masterPrompt
+                masterPrompt = prefs.masterPrompt,
+                phoneticBanglaEnabled = prefs.phoneticBanglaModeEnabled,
+                autoVoiceSpeechEnabled = prefs.autoVoiceSpeechEnabled
             )
 
             val buffer = StringBuilder()
@@ -445,8 +460,12 @@ class ChatSessionController(
 
             if (errorMsg != null) {
                 lastFailedRequest = req
+                if (errorCategory == AiErrorCategory.INVALID_KEY) {
+                    modelManager.markKeyRejectedInChat(errorMsg!!)
+                }
             } else {
                 lastFailedRequest = null
+                modelManager.clearKeyRejectedFlag()
             }
 
             _state.value = _state.value.copy(
@@ -750,6 +769,39 @@ class ChatSessionController(
                 isError = isError
             )
         )
+    }
+
+    suspend fun appendActionHistoryMessage(
+        title: String,
+        detail: String,
+        isError: Boolean = false
+    ) {
+        val prefs = currentPrefs()
+        if (!prefs.saveChatHistory || prefs.privacyStrictMode) return
+        val sid = _state.value.activeSessionId
+        withContext(Dispatchers.IO) {
+            dao.upsertSession(
+                ConversationSessionEntity(
+                    id = sid,
+                    title = title.take(42).ifBlank { "Jarvis Action" },
+                    toolId = _state.value.activeTool.id,
+                    modelId = _state.value.activeModelLabel,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            dao.insert(
+                ConversationMessageEntity(
+                    sessionId = sid,
+                    subject = "Device Action",
+                    role = "assistant",
+                    content = "**$title**\n$detail",
+                    languageCode = prefs.language.id,
+                    providerName = "Jarvis Device Control",
+                    modelName = "",
+                    isError = isError
+                )
+            )
+        }
     }
 
     suspend fun clearAllChatsSync() {

@@ -326,7 +326,9 @@ fun interface ModelsEndpointFetcher {
     suspend fun fetchModelsPage(apiKey: String, pageToken: String?): RawModelListFetchResult
 }
 
-class HttpModelsEndpointFetcher : ModelsEndpointFetcher {
+class HttpModelsEndpointFetcher(
+    private val connectivityProbe: ConnectivityProbe = AlwaysOnlineProbe
+) : ModelsEndpointFetcher {
     override suspend fun fetchModelsPage(apiKey: String, pageToken: String?): RawModelListFetchResult {
         var conn: HttpURLConnection? = null
         return try {
@@ -358,11 +360,23 @@ class HttpModelsEndpointFetcher : ModelsEndpointFetcher {
         } catch (e: InterruptedIOException) {
             RawModelListFetchResult.Error(AiErrorCategory.TIMEOUT, "Model list request timed out.", true)
         } catch (e: UnknownHostException) {
-            RawModelListFetchResult.Error(AiErrorCategory.NO_INTERNET, "No internet connection. Connect to Wi-Fi or mobile data.", true)
+            if (connectivityProbe.isOnlineValidated()) {
+                RawModelListFetchResult.Error(AiErrorCategory.NETWORK_OR_SERVER, "Temporary DNS hiccup while online.", true)
+            } else {
+                RawModelListFetchResult.Error(AiErrorCategory.NO_INTERNET, "No internet connection. Connect to Wi-Fi or mobile data.", false)
+            }
         } catch (e: ConnectException) {
-            RawModelListFetchResult.Error(AiErrorCategory.NO_INTERNET, "Cannot reach Google Gemini servers. Check internet connection.", true)
+            if (connectivityProbe.isOnlineValidated()) {
+                RawModelListFetchResult.Error(AiErrorCategory.NETWORK_OR_SERVER, "Temporary server connection issue while online.", true)
+            } else {
+                RawModelListFetchResult.Error(AiErrorCategory.NO_INTERNET, "Cannot reach Google Gemini servers. Check internet connection.", false)
+            }
         } catch (e: NoRouteToHostException) {
-            RawModelListFetchResult.Error(AiErrorCategory.NO_INTERNET, "No route to internet. Check network connectivity.", true)
+            if (connectivityProbe.isOnlineValidated()) {
+                RawModelListFetchResult.Error(AiErrorCategory.NETWORK_OR_SERVER, "Temporary routing error while online.", true)
+            } else {
+                RawModelListFetchResult.Error(AiErrorCategory.NO_INTERNET, "No route to internet. Check network connectivity.", false)
+            }
         } catch (e: Exception) {
             RawModelListFetchResult.Error(
                 category = AiErrorCategory.NETWORK_OR_SERVER,
@@ -379,7 +393,8 @@ class GeminiModelCatalogEngine(
     private val cacheStore: GeminiModelCacheStore,
     private val fetcher: ModelsEndpointFetcher = HttpModelsEndpointFetcher(),
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
-    private val nowProvider: () -> Long = { System.currentTimeMillis() }
+    private val nowProvider: () -> Long = { System.currentTimeMillis() },
+    private val connectivityProbe: ConnectivityProbe = AlwaysOnlineProbe
 ) {
 
     fun clearCache() {
@@ -413,6 +428,20 @@ class GeminiModelCatalogEngine(
                     return ModelDiscoveryOutcome(cachedChat, cachedTts, fromCache = true)
                 }
             }
+        }
+
+        if (!connectivityProbe.isOnlineValidated()) {
+            val cached = cacheStore.readLastKnownForKey(cleanKey)
+            if (cached != null && cached.first.isNotEmpty()) {
+                return ModelDiscoveryOutcome(cached.first, cached.second, fromCache = true)
+            }
+            return ModelDiscoveryOutcome(
+                chatModels = emptyList(),
+                ttsModels = emptyList(),
+                fromCache = false,
+                errorCategory = AiErrorCategory.NO_INTERNET,
+                errorMessage = "No validated internet connection. Connect to Wi-Fi or mobile data."
+            )
         }
 
         var lastErrCat: AiErrorCategory = AiErrorCategory.NETWORK_OR_SERVER

@@ -20,7 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
@@ -56,13 +56,17 @@ import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.model.CommandSource
 import com.example.model.JarvisToolId
+import com.example.ui.screens.ApiKeyOnboardingScreen
+import com.example.ui.screens.CapabilitiesScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CodingWorkspaceScreen
 import com.example.ui.screens.DeviceAssistantScreen
 import com.example.ui.screens.GlobalSearchSheet
+import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ModelManagerScreen
-import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.PermissionOnboardingScreen
+import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.SettingsCenterScreen
 import com.example.ui.screens.ToolsCenterScreen
 import com.example.ui.screens.VisionWorkspaceScreen
@@ -72,10 +76,13 @@ import com.example.ui.theme.LocalJarvisPalette
 import com.example.viewmodel.JarvisViewModel
 
 const val ROUTE_HOME = "home"
-const val ROUTE_VOICE = "voice"
 const val ROUTE_CHAT = "chat"
+const val ROUTE_HISTORY = "history"
+const val ROUTE_VOICE = "voice"
 const val ROUTE_TOOLS = "tools"
 const val ROUTE_SETTINGS = "settings"
+const val ROUTE_PERMISSIONS = "permissions"
+const val ROUTE_CAPABILITIES = "capabilities"
 const val ROUTE_MODELS = "models"
 const val ROUTE_CODE = "code"
 const val ROUTE_VISION = "vision"
@@ -90,15 +97,15 @@ private data class TopNavItem(
 )
 
 private val TOP_NAV_ITEMS = listOf(
-    TopNavItem(ROUTE_HOME, R.string.nav_home, Icons.Rounded.Home, "nav_home"),
-    TopNavItem(ROUTE_VOICE, R.string.nav_voice, Icons.Rounded.Mic, "nav_voice"),
     TopNavItem(ROUTE_CHAT, R.string.nav_chat, Icons.Rounded.ChatBubbleOutline, "nav_chat"),
+    TopNavItem(ROUTE_HISTORY, R.string.nav_history, Icons.Rounded.History, "nav_history"),
+    TopNavItem(ROUTE_VOICE, R.string.nav_voice, Icons.Rounded.Mic, "nav_voice"),
     TopNavItem(ROUTE_TOOLS, R.string.nav_tools, Icons.Rounded.GridView, "nav_tools"),
     TopNavItem(ROUTE_SETTINGS, R.string.nav_settings, Icons.Rounded.Settings, "nav_settings")
 )
 
 private val TOP_LEVEL_ROUTES = setOf(
-    ROUTE_HOME, ROUTE_VOICE, ROUTE_CHAT, ROUTE_TOOLS, ROUTE_SETTINGS
+    ROUTE_CHAT, ROUTE_HISTORY, ROUTE_VOICE, ROUTE_TOOLS, ROUTE_SETTINGS
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -122,30 +129,56 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     val notifications by viewModel.capturedNotifications.collectAsStateWithLifecycle()
     val recentLogs by viewModel.recentLogs.collectAsStateWithLifecycle()
     val overlayState by viewModel.overlayState.collectAsStateWithLifecycle()
+    val permissionOnboardingDone by viewModel.permissionOnboardingCompleted.collectAsStateWithLifecycle()
+    val fileAccessAcknowledged by viewModel.fileAccessAcknowledged.collectAsStateWithLifecycle()
+    val chatMicState by viewModel.chatMicState.collectAsStateWithLifecycle()
+    val automationRunning by viewModel.automationRunning.collectAsStateWithLifecycle()
+    val needsAccessibilityBanner by viewModel.needsAccessibilitySetupBanner.collectAsStateWithLifecycle()
+    val fgVoiceServiceState by viewModel.fgVoiceServiceState.collectAsStateWithLifecycle()
 
     val hasConfiguredApiKey = modelState.hasKey
 
-    if (!prefs.onboardingCompleted) {
+    // Step 1: One-time first-run Permission Onboarding (never repeats once Continue is tapped)
+    if (!permissionOnboardingDone) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.bgBase)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            OnboardingScreen(
-                initialName = prefs.userName,
-                onSetName = { viewModel.setUserName(it) },
-                onPreviewVoice = { viewModel.previewVoice() },
-                onComplete = { viewModel.setOnboardingCompleted(true) },
-                onSaveGeminiKey = { key -> viewModel.modelManager.saveAndValidateGeminiKey(key) }
+            PermissionOnboardingScreen(
+                fileAccessAcknowledged = fileAccessAcknowledged,
+                onAcknowledgeFileAccess = { viewModel.acknowledgeFileAccess() },
+                onContinue = {
+                    viewModel.completePermissionOnboarding()
+                    viewModel.setOnboardingCompleted(true)
+                }
             )
         }
         return
     }
 
+    // Step 2: One-time API Key Onboarding only when no key is stored
+    if (!hasConfiguredApiKey) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.bgBase)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
+            ApiKeyOnboardingScreen(
+                modelState = modelState,
+                onSaveGeminiKey = { key -> viewModel.modelManager.saveAndValidateGeminiKey(key) },
+                onRetryConnection = { viewModel.modelManager.retryConnection() }
+            )
+        }
+        return
+    }
+
+    // Step 3: Main App launches directly into Chat (and remembers this for all subsequent starts)
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: ROUTE_HOME
+    val currentRoute = navBackStackEntry?.destination?.route ?: ROUTE_CHAT
     var showGlobalSearch by remember { mutableStateOf(false) }
 
     fun navigateTopLevel(route: String) {
@@ -268,42 +301,81 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
                         navController = navController,
-                        startDestination = ROUTE_HOME,
+                        startDestination = ROUTE_CHAT,
                         enterTransition = { fadeIn(animationSpec = tween(110)) },
                         exitTransition = { fadeOut(animationSpec = tween(85)) },
                         popEnterTransition = { fadeIn(animationSpec = tween(110)) },
                         popExitTransition = { fadeOut(animationSpec = tween(85)) },
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        composable(ROUTE_HOME) {
-                            HomeScreen(
+                        composable(ROUTE_CHAT) {
+                            ChatScreen(
                                 prefs = prefs,
+                                chatState = chatState,
+                                messages = activeMessages,
+                                sessions = sessions,
                                 orbState = orbState,
                                 audioLevel = liveAudioLevel,
-                                telemetry = deviceState.telemetry,
-                                modelState = modelState,
-                                recentSessions = sessions,
-                                recentActions = recentLogs,
-                                isFloatingOrbActive = overlayState.isRunning,
-                                onOrbClick = {
-                                    viewModel.greetOnOrbTap()
-                                    navigateTopLevel(ROUTE_VOICE)
+                                draftText = chatDraft,
+                                chatMicState = chatMicState,
+                                isKeyRejectedInChat = modelState.lastKeyRejectedInChat,
+                                automationRunning = automationRunning,
+                                needsAccessibilitySetupBanner = needsAccessibilityBanner,
+                                onDraftChanged = { viewModel.updateChatDraft(it) },
+                                onSend = { prompt, bmp, attachLabel, attachText ->
+                                    viewModel.handleUnifiedUserInput(
+                                        rawText = prompt,
+                                        source = CommandSource.TEXT,
+                                        imageBitmap = bmp,
+                                        attachmentLabel = attachLabel,
+                                        attachmentTextContext = attachText
+                                    )
                                 },
-                                onOpenVoice = { navigateTopLevel(ROUTE_VOICE) },
+                                onStopGeneration = { viewModel.chatController.stopGeneration() },
+                                onRetry = { viewModel.chatController.retryLastFailedMessage() },
+                                onDismissError = { viewModel.chatController.dismissErrorBanner() },
+                                onRegenerate = { viewModel.chatController.regenerateLastResponse() },
+                                onEditAndResend = { msg, edited ->
+                                    viewModel.chatController.editAndResendUserMessage(msg, edited)
+                                },
+                                onDeleteMessage = { msg -> viewModel.chatController.deleteMessage(msg.id) },
+                                onSpeak = { txt -> viewModel.speakCleanText(txt) },
+                                onShare = { txt -> viewModel.shareText(txt) },
+                                onToggleChatMic = { viewModel.toggleChatMic() },
+                                onClearChatMicError = { viewModel.clearChatMicError() },
+                                onToggleAutoSpeech = { viewModel.setAutoVoiceSpeechEnabled(it) },
+                                onTogglePhoneticMode = { viewModel.setPhoneticBanglaModeEnabled(it) },
+                                onStopAutomation = { viewModel.stopOnScreenAutomation() },
+                                onOpenAccessibilitySettings = { viewModel.openExactPermissionSettings("accessibility") },
+                                onDismissAccessibilityBanner = { viewModel.dismissAccessibilitySetupBanner() },
+                                onStartVoice = { navigateTopLevel(ROUTE_VOICE) },
                                 onNewChat = {
                                     viewModel.chatController.createNewSession(JarvisToolId.GENERAL_ASSISTANT)
-                                    navigateTopLevel(ROUTE_CHAT)
                                 },
+                                onSelectSession = { s -> viewModel.chatController.selectSession(s) },
+                                onRenameSession = { id, title -> viewModel.chatController.renameSession(id, title) },
+                                onTogglePinSession = { s -> viewModel.chatController.togglePinSession(s) },
+                                onDeleteSession = { id -> viewModel.chatController.deleteSession(id) },
+                                onOpenKeySetup = { navController.navigate(ROUTE_MODELS) },
+                                hasConfiguredApiKey = hasConfiguredApiKey
+                            )
+                        }
+
+                        composable(ROUTE_HISTORY) {
+                            HistoryScreen(
+                                sessions = sessions,
+                                activeSessionId = chatState.activeSessionId,
                                 onOpenSession = { session ->
                                     viewModel.chatController.selectSession(session)
                                     navigateTopLevel(ROUTE_CHAT)
                                 },
-                                onOpenTool = { tool -> openToolRoute(tool) },
-                                onOpenDeviceAssistant = { navController.navigate(ROUTE_DEVICE) },
-                                onOpenModelManager = { navController.navigate(ROUTE_MODELS) },
-                                onToggleFloatingOrb = { viewModel.toggleFloatingOverlay() },
-                                onOpenSearch = { showGlobalSearch = true },
-                                onOpenSettings = { navigateTopLevel(ROUTE_SETTINGS) }
+                                onNewChat = {
+                                    viewModel.chatController.createNewSession(JarvisToolId.GENERAL_ASSISTANT)
+                                    navigateTopLevel(ROUTE_CHAT)
+                                },
+                                onRenameSession = { id, title -> viewModel.chatController.renameSession(id, title) },
+                                onTogglePinSession = { s -> viewModel.chatController.togglePinSession(s) },
+                                onDeleteSession = { id -> viewModel.chatController.deleteSession(id) }
                             )
                         }
 
@@ -335,51 +407,11 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 },
                                 onOpenVoiceSettings = { navigateTopLevel(ROUTE_SETTINGS) },
                                 onInstallTtsData = { viewModel.openInstallTtsVoiceData() },
-                                onEndSession = { navigateTopLevel(ROUTE_HOME) },
+                                onEndSession = { navigateTopLevel(ROUTE_CHAT) },
                                 hasConfiguredApiKey = hasConfiguredApiKey,
-                                onOpenModelManager = { navController.navigate(ROUTE_MODELS) }
-                            )
-                        }
-
-                        composable(ROUTE_CHAT) {
-                            ChatScreen(
-                                prefs = prefs,
-                                chatState = chatState,
-                                messages = activeMessages,
-                                sessions = sessions,
-                                orbState = orbState,
-                                audioLevel = liveAudioLevel,
-                                draftText = chatDraft,
-                                onDraftChanged = { viewModel.updateChatDraft(it) },
-                                onSend = { prompt, bmp, attachLabel, attachText ->
-                                    viewModel.handleUnifiedUserInput(
-                                        rawText = prompt,
-                                        source = CommandSource.TEXT,
-                                        imageBitmap = bmp,
-                                        attachmentLabel = attachLabel,
-                                        attachmentTextContext = attachText
-                                    )
-                                },
-                                onStopGeneration = { viewModel.chatController.stopGeneration() },
-                                onRetry = { viewModel.chatController.retryLastFailedMessage() },
-                                onDismissError = { viewModel.chatController.dismissErrorBanner() },
-                                onRegenerate = { viewModel.chatController.regenerateLastResponse() },
-                                onEditAndResend = { msg, edited ->
-                                    viewModel.chatController.editAndResendUserMessage(msg, edited)
-                                },
-                                onDeleteMessage = { msg -> viewModel.chatController.deleteMessage(msg.id) },
-                                onSpeak = { txt -> viewModel.speakCleanText(txt) },
-                                onShare = { txt -> viewModel.shareText(txt) },
-                                onStartVoice = { navigateTopLevel(ROUTE_VOICE) },
-                                onNewChat = {
-                                    viewModel.chatController.createNewSession(JarvisToolId.GENERAL_ASSISTANT)
-                                },
-                                onSelectSession = { s -> viewModel.chatController.selectSession(s) },
-                                onRenameSession = { id, title -> viewModel.chatController.renameSession(id, title) },
-                                onTogglePinSession = { s -> viewModel.chatController.togglePinSession(s) },
-                                onDeleteSession = { id -> viewModel.chatController.deleteSession(id) },
-                                onOpenKeySetup = { navController.navigate(ROUTE_MODELS) },
-                                hasConfiguredApiKey = hasConfiguredApiKey
+                                onOpenModelManager = { navController.navigate(ROUTE_MODELS) },
+                                onToggleAutoSpeech = { viewModel.setAutoVoiceSpeechEnabled(it) },
+                                onTogglePhoneticMode = { viewModel.setPhoneticBanglaModeEnabled(it) }
                             )
                         }
 
@@ -432,7 +464,71 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onExportMemory = { viewModel.shareText(viewModel.buildMemoryExportJson()) },
                                 onClearChats = { viewModel.chatController.clearAllChats() },
                                 onClearActionLogs = { viewModel.clearActionLogs() },
-                                onResetAll = { viewModel.resetAllPreferences() }
+                                onResetAll = { viewModel.resetAllPreferences() },
+                                fgVoiceServiceState = fgVoiceServiceState,
+                                onSetAlwaysListen = { viewModel.setAlwaysListenEnabled(it) },
+                                onOpenBatteryOptimization = { viewModel.openBatteryOptimizationExemption() },
+                                onSetActionConfirmationRules = { msgs, calls, purchases, del, perms, share ->
+                                    viewModel.setActionConfirmationRules(msgs, calls, purchases, del, perms, share)
+                                },
+                                onOpenPermissions = { navController.navigate(ROUTE_PERMISSIONS) },
+                                onOpenCapabilities = { navController.navigate(ROUTE_CAPABILITIES) }
+                            )
+                        }
+
+                        composable(ROUTE_HOME) {
+                            HomeScreen(
+                                prefs = prefs,
+                                orbState = orbState,
+                                audioLevel = liveAudioLevel,
+                                telemetry = deviceState.telemetry,
+                                modelState = modelState,
+                                recentSessions = sessions,
+                                recentActions = recentLogs,
+                                isFloatingOrbActive = overlayState.isRunning,
+                                onOrbClick = {
+                                    viewModel.greetOnOrbTap()
+                                    navigateTopLevel(ROUTE_VOICE)
+                                },
+                                onOpenVoice = { navigateTopLevel(ROUTE_VOICE) },
+                                onNewChat = {
+                                    viewModel.chatController.createNewSession(JarvisToolId.GENERAL_ASSISTANT)
+                                    navigateTopLevel(ROUTE_CHAT)
+                                },
+                                onOpenSession = { session ->
+                                    viewModel.chatController.selectSession(session)
+                                    navigateTopLevel(ROUTE_CHAT)
+                                },
+                                onOpenTool = { tool -> openToolRoute(tool) },
+                                onOpenDeviceAssistant = { navController.navigate(ROUTE_DEVICE) },
+                                onOpenModelManager = { navController.navigate(ROUTE_MODELS) },
+                                onToggleFloatingOrb = { viewModel.toggleFloatingOverlay() },
+                                onOpenSearch = { showGlobalSearch = true },
+                                onOpenSettings = { navigateTopLevel(ROUTE_SETTINGS) }
+                            )
+                        }
+
+                        composable(ROUTE_PERMISSIONS) {
+                            PermissionsScreen(
+                                permissions = deviceState.permissions,
+                                onRefresh = { viewModel.refreshSystemSnapshot() },
+                                onOpenExactSettings = { id -> viewModel.openExactPermissionSettings(id) },
+                                onAcknowledgeFileAccess = { viewModel.acknowledgeFileAccess() },
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable(ROUTE_CAPABILITIES) {
+                            CapabilitiesScreen(
+                                telemetry = deviceState.telemetry,
+                                hasConfiguredApiKey = hasConfiguredApiKey,
+                                alwaysListenEnabled = prefs.alwaysListenEnabled,
+                                fileAccessAcknowledged = fileAccessAcknowledged,
+                                onRefresh = { viewModel.refreshSystemSnapshot() },
+                                onOpenExactSettings = { id -> viewModel.openExactPermissionSettings(id) },
+                                onOpenPermissions = { navController.navigate(ROUTE_PERMISSIONS) },
+                                onOpenModelSetup = { navController.navigate(ROUTE_MODELS) },
+                                onBack = { navController.popBackStack() }
                             )
                         }
 

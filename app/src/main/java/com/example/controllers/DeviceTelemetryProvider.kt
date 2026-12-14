@@ -24,15 +24,21 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.example.ai.AndroidConnectivityProbe
+import com.example.ai.ConnectivityProbe
 import com.example.model.DeviceTelemetry
 import com.example.model.PermissionStatusItem
+import com.example.security.SecureCredentialStore
 import com.example.services.JarvisAccessibilityService
 import com.example.services.JarvisNotificationListenerService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-class DeviceTelemetryProvider(private val context: Context) {
+class DeviceTelemetryProvider(
+    private val context: Context,
+    private val connectivityProbe: ConnectivityProbe = AndroidConnectivityProbe(context)
+) {
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
     private val _torchState = MutableStateFlow(false)
@@ -80,16 +86,17 @@ class DeviceTelemetryProvider(private val context: Context) {
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val powerSave = powerManager?.isPowerSaveMode == true
 
-        // Network & Wi-Fi
+        // Network & Wi-Fi (require both INTERNET and VALIDATED on ConnectivityManager)
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val activeNetwork = cm?.activeNetwork
         val caps = if (activeNetwork != null) cm.getNetworkCapabilities(activeNetwork) else null
-        val netConnected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val netConnected = connectivityProbe.isOnlineValidated()
         val netType = when {
-            caps == null -> "Offline"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            !netConnected && caps == null -> "Offline"
+            !netConnected -> "No Internet"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Cellular"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
             else -> "Connected"
         }
         val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -308,13 +315,43 @@ class DeviceTelemetryProvider(private val context: Context) {
             list.add(
                 PermissionStatusItem(
                     id = "post_notifications",
-                    title = "Post Notifications (Android 13+)",
-                    purpose = "Optional status alerts on Android 13 and newer.",
+                    title = "Notifications",
+                    purpose = "Shows assistant replies, reminders, and Always Listen controls.",
                     isGranted = granted(Manifest.permission.POST_NOTIFICATIONS),
                     runtimePermission = Manifest.permission.POST_NOTIFICATIONS
                 )
             )
         }
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        val credentialStore = SecureCredentialStore(context)
+        list.add(
+            PermissionStatusItem(
+                id = "overlay",
+                title = "Display Over Other Apps",
+                purpose = "Lets the floating assistant orb appear over other apps.",
+                isGranted = Settings.canDrawOverlays(context),
+                isSpecialSystemAccess = true
+            )
+        )
+        list.add(
+            PermissionStatusItem(
+                id = "files_media",
+                title = "Media & Chosen Files",
+                purpose = "Lets you attach photos and documents using Android's secure picker.",
+                isGranted = credentialStore.isFileAccessAcknowledged(),
+                isSpecialSystemAccess = false
+            )
+        )
+        list.add(
+            PermissionStatusItem(
+                id = "battery_optimization",
+                title = "Battery Optimization Exemption",
+                purpose = "Optional: Reduces OS interruptions when Always Listen runs in the background.",
+                isGranted = ignoringBattery,
+                isSpecialSystemAccess = true
+            )
+        )
         return list
     }
 

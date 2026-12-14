@@ -20,11 +20,13 @@ data class KeyValidationOutcome(
 class GeminiAiRepository(
     context: Context? = null,
     cacheBackend: ModelCacheBackend = if (context != null) SharedPrefsModelCacheBackend(context) else InMemoryModelCacheBackend(),
-    private val directClient: DirectGeminiRestClient = DirectGeminiRestClient(),
-    modelsFetcher: ModelsEndpointFetcher = HttpModelsEndpointFetcher(),
+    private val connectivityProbe: ConnectivityProbe = if (context != null) AndroidConnectivityProbe(context) else AlwaysOnlineProbe,
+    private val directClient: DirectGeminiRestClient = DirectGeminiRestClient(connectivityProbe = connectivityProbe),
+    modelsFetcher: ModelsEndpointFetcher = HttpModelsEndpointFetcher(connectivityProbe = connectivityProbe),
     private val discoveryEngine: GeminiModelCatalogEngine = GeminiModelCatalogEngine(
         cacheStore = GeminiModelCacheStore(cacheBackend),
-        fetcher = modelsFetcher
+        fetcher = modelsFetcher,
+        connectivityProbe = connectivityProbe
     )
 ) {
 
@@ -106,20 +108,32 @@ class GeminiAiRepository(
         subject: String = "General",
         speedMode: SpeedMode = SpeedMode.MEDIUM,
         masterPrompt: String = "",
-        extraContext: String = ""
+        extraContext: String = "",
+        phoneticBanglaEnabled: Boolean = false,
+        autoVoiceSpeechEnabled: Boolean = false
     ): String {
-        val langRule = when (language) {
-            AssistantLanguage.BENGALI -> "Respond naturally in Bengali unless code or technical identifiers require English."
-            AssistantLanguage.HINDI -> "Respond naturally in Hindi unless code or technical identifiers require English."
-            AssistantLanguage.ENGLISH -> "Respond naturally in clear English."
-            AssistantLanguage.AUTO -> "Match the user's language automatically (Bengali, Hindi, or English)."
+        val langRule = when {
+            phoneticBanglaEnabled -> "Respond naturally in Bangla script (বাংলা), even if the user types English or Banglish phonetic text."
+            language == AssistantLanguage.BENGALI -> "Respond naturally in Bengali unless code or technical identifiers require English."
+            language == AssistantLanguage.HINDI -> "Respond naturally in Hindi unless code or technical identifiers require English."
+            language == AssistantLanguage.ENGLISH -> "Respond naturally in clear English."
+            else -> "Match the user's language automatically (Bengali, Hindi, or English)."
         }
+        val modeDirective = PhoneticBanglaTransliterator.buildLanguageDirective(
+            phoneticBanglaEnabled = phoneticBanglaEnabled,
+            autoVoiceSpeechEnabled = autoVoiceSpeechEnabled
+        )
         return buildString {
             append(personality.systemPromptDirective)
             append("\n")
             append(langRule)
+            if (modeDirective.isNotBlank()) {
+                append("\n")
+                append(modeDirective)
+            }
             append("\nActive mode: $subject. ${speedMode.brevityHint}")
             append("\nUse clean Markdown and fenced code blocks (e.g. ```kotlin, ```html, ```python) for code.")
+            append("\nNever refuse programming, coding, or debugging questions outright; always deliver working code or clear partial steps.")
             append("\nNever claim to change Android device settings unless confirmed by the Android controller.")
             if (masterPrompt.isNotBlank()) {
                 append("\nCustom User Instructions:\n")
@@ -343,6 +357,126 @@ class GeminiAiRepository(
             spokenReply = cleaned.ifBlank { "Completed." }
         )
     }
+
+    suspend fun planMultiStepAutomation(
+        apiKey: String,
+        userCommand: String,
+        screenContext: String,
+        activePackage: String,
+        imageBitmap: Bitmap? = null,
+        language: AssistantLanguage = AssistantLanguage.AUTO,
+        phoneticBanglaEnabled: Boolean = false
+    ): MultiStepAutomationPlan {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            return MultiStepAutomationPlan(
+                steps = emptyList(),
+                spokenReply = "Add your Gemini API key in Settings first."
+            )
+        }
+        val discovery = discoveryEngine.getOrDiscoverModels(cleanKey, forceRefresh = false)
+        if (discovery.chatModels.isEmpty()) {
+            return MultiStepAutomationPlan(
+                steps = emptyList(),
+                spokenReply = discovery.errorMessage ?: "Unable to fetch Gemini models."
+            )
+        }
+
+        val langNote = when {
+            phoneticBanglaEnabled -> "Write spokenReply in natural Bangla script."
+            language == AssistantLanguage.BENGALI -> "Write spokenReply in natural Bengali."
+            language == AssistantLanguage.HINDI -> "Write spokenReply in natural Hindi."
+            language == AssistantLanguage.ENGLISH -> "Write spokenReply in clear English."
+            else -> "Match the user's language for spokenReply."
+        }
+        val sys = """
+            You are JARVIS, an Android AI assistant.
+            Plan multi-step phone navigation/app automation or helpful answer from the user command and visible UI state of "$activePackage".
+            Safety policy: NEVER generate steps to bypass lock screens, guess PIN/passwords, tap Android permission dialogs, hack, or perform unauthorized transfers. If the user asks for something partially unsafe and partially helpful, refuse ONLY the unsafe part in "blockedSafetyNote" and include safe steps or answers in "steps".
+            $langNote
+            Respond ONLY with valid raw JSON:
+            {
+              "steps": [
+                {
+                  "actionType": "ONE_OF(OPEN_APP,OPEN_WEBSITE,WEB_SEARCH,CLICK_TEXT,INSERT_TEXT,PRESS_SEND,SCROLL_DOWN,SCROLL_UP,GO_HOME,GO_BACK,OPEN_RECENTS,READ_SCREEN,TOGGLE_FLASHLIGHT,SET_BRIGHTNESS,ADJUST_VOLUME,SET_ALARM,FIX_CODE_ON_SCREEN,ANSWER_ONLY)",
+                  "target": "app name / url / query / button text / number / on|off",
+                  "codeOrText": "text or code to insert or paste when needed",
+                  "sensitiveCategory": "NONE|MESSAGES|CALLS|PURCHASES|DELETIONS|PERMISSIONS|SHARE_PERSONAL"
+                }
+              ],
+              "blockedSafetyNote": "empty string unless request involved lock screen / password / permission bypass / hacking",
+              "spokenReply": "clear natural reply summarizing plan or answering the user"
+            }
+        """.trimIndent()
+
+        val prompt = buildString {
+            appendLine("Command: ${userCommand.ifBlank { "Summarize visible screen." }}")
+            if (screenContext.isNotBlank()) {
+                appendLine("Screen ($activePackage):")
+                appendLine(screenContext.take(4000))
+            }
+        }
+
+        return when (
+            val res = directClient.generateUnaryWithModelFallback(
+                apiKey = cleanKey,
+                models = discovery.chatModels,
+                systemInstruction = sys,
+                userPrompt = prompt,
+                imageBitmap = imageBitmap,
+                temperature = 0.2f,
+                maxTokens = 2200,
+                timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS
+            )
+        ) {
+            is DirectRestAttempt.Success -> parseMultiStepJson(res.fullText)
+            is DirectRestAttempt.Failure -> MultiStepAutomationPlan(
+                steps = emptyList(),
+                spokenReply = res.message
+            )
+        }
+    }
+
+    private fun parseMultiStepJson(raw: String): MultiStepAutomationPlan {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            runCatching {
+                val obj = org.json.JSONObject(cleaned.substring(start, end + 1))
+                val arr = obj.optJSONArray("steps")
+                val steps = buildList {
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val s = arr.optJSONObject(i) ?: continue
+                            val type = s.optString("actionType", "ANSWER_ONLY").uppercase()
+                            add(
+                                AutomationStepSpec(
+                                    actionType = type,
+                                    target = s.optString("target", ""),
+                                    codeOrText = s.optString("codeOrText", ""),
+                                    sensitiveCategory = s.optString("sensitiveCategory", "NONE").uppercase()
+                                )
+                            )
+                        }
+                    }
+                }
+                return MultiStepAutomationPlan(
+                    steps = steps,
+                    blockedSafetyNote = obj.optString("blockedSafetyNote", "").trim(),
+                    spokenReply = obj.optString("spokenReply", "Done.").trim().ifBlank { "Done." }
+                )
+            }
+        }
+        return MultiStepAutomationPlan(
+            steps = emptyList(),
+            spokenReply = cleaned.ifBlank { "Completed." }
+        )
+    }
 }
 
 data class GeminiActionPlan(
@@ -350,4 +484,17 @@ data class GeminiActionPlan(
     val target: String,
     val codeOrText: String,
     val spokenReply: String
+)
+
+data class AutomationStepSpec(
+    val actionType: String,
+    val target: String = "",
+    val codeOrText: String = "",
+    val sensitiveCategory: String = "NONE"
+)
+
+data class MultiStepAutomationPlan(
+    val steps: List<AutomationStepSpec>,
+    val blockedSafetyNote: String = "",
+    val spokenReply: String = ""
 )

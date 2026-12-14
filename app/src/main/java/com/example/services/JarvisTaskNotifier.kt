@@ -167,6 +167,87 @@ object JarvisTaskNotifier {
         runCatching { nm.notify(notifId, notification) }
     }
 
+    /**
+     * Posts a heads-up notification with a one-tap Open button when Android restricts
+     * launching an activity from the background.
+     */
+    fun notifyOpenAppAction(
+        context: Context,
+        appName: String,
+        launchIntent: Intent,
+        detail: String = "Tap Open to launch $appName."
+    ) {
+        if (!hasNotificationPermission(context)) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannel(nm)
+
+        val notifId = nextId.incrementAndGet()
+        val cleanIntent = Intent(launchIntent).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            notifId,
+            cleanIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Open $appName")
+            .setContentText(detail.take(120))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail.take(500)))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .addAction(0, "Open", openPending)
+            .build()
+
+        runCatching { nm.notify(notifId, notification) }
+    }
+
+    /**
+     * Posts an actionable alert when background listening is blocked by lock screen,
+     * microphone conflict, or revoked permission.
+     */
+    fun notifyMicBlockedAlert(
+        context: Context,
+        title: String,
+        body: String,
+        fixIntent: Intent? = null,
+        fixLabel: String = "Open Settings"
+    ) {
+        if (!hasNotificationPermission(context)) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureChannel(nm)
+
+        val notifId = 91_002
+        val defaultIntent = fixIntent ?: Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            notifId,
+            defaultIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body.take(120))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body.take(600)))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .addAction(0, fixLabel, pending)
+            .build()
+
+        runCatching { nm.notify(notifId, notification) }
+    }
+
     private fun ensureChannel(nm: NotificationManager) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val existing = nm.getNotificationChannel(CHANNEL_ID)

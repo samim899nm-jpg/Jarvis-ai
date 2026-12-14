@@ -184,9 +184,20 @@ data class CapturedNotification(
     val postTime: Long
 )
 
+enum class SensitiveConfirmationCategory(val label: String) {
+    MESSAGES("Messages & Emails"),
+    CALLS("Phone Calls"),
+    PURCHASES("Payments & Purchases"),
+    DELETIONS("Deleting Files or Data"),
+    PERMISSIONS("Changing Permissions"),
+    SHARE_PERSONAL("Sharing Personal Info"),
+    GENERAL("Sensitive Action")
+}
+
 data class PendingConfirmation(
     val action: StructuredAction,
     val source: CommandSource,
     val promptTitle: String,
-    val promptDetail: String
+    val promptDetail: String,
+    val category: SensitiveConfirmationCategory = SensitiveConfirmationCategory.GENERAL
 )

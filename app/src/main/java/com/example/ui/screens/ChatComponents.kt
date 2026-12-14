@@ -40,7 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -139,12 +143,24 @@ fun ChatMessageCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = if (msg.isError) palette.danger else if (isUser) palette.accentSoft else palette.accent
                     )
-                    if (msg.attachmentLabel.isNotBlank()) {
-                        Text(
-                            text = msg.attachmentLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accentCyan
-                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (msg.attachmentLabel.isNotBlank()) {
+                            Text(
+                                text = msg.attachmentLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accentCyan
+                            )
+                        }
+                        if (msg.timestamp > 0L) {
+                            Text(
+                                text = formatMsgTime(msg.timestamp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textMuted
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -277,8 +293,12 @@ private fun CodeBlockCard(
                         Text("Preview", color = palette.accentCyan, fontSize = 11.sp)
                     }
                 }
-                TextButton(onClick = onCopy, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = Color(0xFFE2E8F0), modifier = Modifier.size(14.dp))
+                TextButton(
+                    onClick = onCopy,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("code_copy_button")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = Color(0xFFE2E8F0), modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Copy", color = Color(0xFFE2E8F0), fontSize = 11.sp)
                 }
@@ -355,3 +375,7 @@ private fun AnnotatedString.Builder.appendStyledSpan(text: String, codeColor: Co
     }
     if (cursor < text.length) append(text.substring(cursor))
 }
+
+private fun formatMsgTime(ts: Long): String =
+    SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(ts))
+

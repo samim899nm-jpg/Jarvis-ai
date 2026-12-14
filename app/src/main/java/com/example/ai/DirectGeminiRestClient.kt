@@ -7,6 +7,7 @@ import com.example.security.SecureCredentialStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -71,9 +72,15 @@ private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v
 const val DEFAULT_GEMINI_TIMEOUT_MS = 60_000
 
 class DirectGeminiRestClient(
-    private val streamExecutor: GeminiStreamExecutor = HttpGeminiStreamExecutor(),
-    private val unaryExecutor: GeminiUnaryExecutor = HttpGeminiUnaryExecutor()
+    private val streamExecutor: GeminiStreamExecutor? = null,
+    private val unaryExecutor: GeminiUnaryExecutor? = null,
+    private val connectivityProbe: ConnectivityProbe = AlwaysOnlineProbe,
+    private val delayFn: suspend (Long) -> Unit = { delay(it) }
 ) {
+    private val resolvedStreamExecutor: GeminiStreamExecutor =
+        streamExecutor ?: HttpGeminiStreamExecutor(connectivityProbe)
+    private val resolvedUnaryExecutor: GeminiUnaryExecutor =
+        unaryExecutor ?: HttpGeminiUnaryExecutor(connectivityProbe)
 
     suspend fun streamWithModelFallback(
         apiKey: String,
@@ -111,32 +118,65 @@ class DirectGeminiRestClient(
             maxTokens = maxTokens
         )
 
+        if (!connectivityProbe.isOnlineValidated()) {
+            return DirectRestAttempt.Failure(
+                message = "No validated internet connection. Connect to Wi-Fi or mobile data and tap Retry.",
+                category = AiErrorCategory.NO_INTERNET
+            )
+        }
+
         var lastFailure: SingleModelCallResult.Err? = null
         var fallbackTriggerCount = 0
 
         for (model in models) {
             currentCoroutineContext().ensureActive()
             var emittedAny = false
-            val res = try {
-                withTimeout(timeoutMs.toLong().coerceAtLeast(10_000L)) {
-                    streamExecutor.executeStream(
-                        apiKey = cleanKey,
-                        modelSlug = model.slug,
-                        payloadJson = payloadJson,
-                        timeoutMs = timeoutMs,
-                        onDelta = { delta ->
-                            emittedAny = true
-                            onDelta(delta)
-                        }
+            val res = OnlineBackoffPolicy.runWithBackoff(
+                connectivityProbe = connectivityProbe,
+                delayFn = delayFn,
+                isTransientFailure = { candidate ->
+                    candidate is SingleModelCallResult.Err &&
+                        !emittedAny &&
+                        (candidate.category == AiErrorCategory.TIMEOUT ||
+                            candidate.category == AiErrorCategory.NETWORK_OR_SERVER ||
+                            (candidate.category == AiErrorCategory.NO_INTERNET && connectivityProbe.isOnlineValidated()))
+                },
+                isConnectionError = { candidate ->
+                    candidate is SingleModelCallResult.Err &&
+                        (candidate.category == AiErrorCategory.NO_INTERNET ||
+                            candidate.category == AiErrorCategory.NETWORK_OR_SERVER)
+                },
+                onOfflineFastFail = {
+                    SingleModelCallResult.Err(
+                        httpCode = 0,
+                        category = AiErrorCategory.NO_INTERNET,
+                        message = "Internet connection dropped. Reconnect and tap Retry.",
+                        canFallbackToNextModel = false
                     )
                 }
-            } catch (e: TimeoutCancellationException) {
-                SingleModelCallResult.Err(
-                    httpCode = 0,
-                    category = AiErrorCategory.TIMEOUT,
-                    message = "Request timed out after ${timeoutMs / 1000} seconds. Check your connection and retry.",
-                    canFallbackToNextModel = !emittedAny
-                )
+            ) {
+                emittedAny = false
+                try {
+                    withTimeout(timeoutMs.toLong().coerceAtLeast(10_000L)) {
+                        resolvedStreamExecutor.executeStream(
+                            apiKey = cleanKey,
+                            modelSlug = model.slug,
+                            payloadJson = payloadJson,
+                            timeoutMs = timeoutMs,
+                            onDelta = { delta ->
+                                emittedAny = true
+                                onDelta(delta)
+                            }
+                        )
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    SingleModelCallResult.Err(
+                        httpCode = 0,
+                        category = AiErrorCategory.TIMEOUT,
+                        message = "Request timed out after ${timeoutMs / 1000} seconds. Check your connection and retry.",
+                        canFallbackToNextModel = !emittedAny
+                    )
+                }
             }
 
             when (res) {
@@ -148,26 +188,35 @@ class DirectGeminiRestClient(
                     )
                 }
                 is SingleModelCallResult.Err -> {
-                    lastFailure = res
-                    Log.w(REST_TAG, "Model ${model.slug} failed (${res.category})")
-                    if (res.category == AiErrorCategory.INVALID_KEY ||
-                        res.category == AiErrorCategory.NO_INTERNET ||
-                        res.category == AiErrorCategory.SAFETY_BLOCKED
+                    val normalizedErr = if (res.category == AiErrorCategory.NO_INTERNET && connectivityProbe.isOnlineValidated()) {
+                        res.copy(
+                            category = AiErrorCategory.NETWORK_OR_SERVER,
+                            message = "Temporary network hiccup while online. Tap Retry.",
+                            canFallbackToNextModel = true
+                        )
+                    } else {
+                        res
+                    }
+                    lastFailure = normalizedErr
+                    Log.w(REST_TAG, "Model ${model.slug} failed (${normalizedErr.category})")
+                    if (normalizedErr.category == AiErrorCategory.INVALID_KEY ||
+                        normalizedErr.category == AiErrorCategory.NO_INTERNET ||
+                        normalizedErr.category == AiErrorCategory.SAFETY_BLOCKED
                     ) {
                         return DirectRestAttempt.Failure(
-                            message = res.message,
-                            category = res.category,
+                            message = normalizedErr.message,
+                            category = normalizedErr.category,
                             shouldRefreshModelsCache = false
                         )
                     }
-                    if (!emittedAny && res.canFallbackToNextModel) {
+                    if (!emittedAny && normalizedErr.canFallbackToNextModel) {
                         fallbackTriggerCount++
                         continue
                     }
                     return DirectRestAttempt.Failure(
-                        message = res.message,
-                        category = res.category,
-                        shouldRefreshModelsCache = res.category == AiErrorCategory.MODEL_UNAVAILABLE
+                        message = normalizedErr.message,
+                        category = normalizedErr.category,
+                        shouldRefreshModelsCache = normalizedErr.category == AiErrorCategory.MODEL_UNAVAILABLE
                     )
                 }
             }
@@ -215,22 +264,53 @@ class DirectGeminiRestClient(
             maxTokens = maxTokens
         )
 
+        if (!connectivityProbe.isOnlineValidated()) {
+            return DirectRestAttempt.Failure(
+                message = "No validated internet connection. Connect to Wi-Fi or mobile data and tap Retry.",
+                category = AiErrorCategory.NO_INTERNET
+            )
+        }
+
         var lastFailure: SingleModelCallResult.Err? = null
         var fallbackHits = 0
 
         for (model in models) {
             currentCoroutineContext().ensureActive()
-            val res = try {
-                withTimeout(timeoutMs.toLong().coerceAtLeast(10_000L)) {
-                    unaryExecutor.executeUnary(cleanKey, model.slug, payloadJson, timeoutMs)
+            val res = OnlineBackoffPolicy.runWithBackoff(
+                connectivityProbe = connectivityProbe,
+                delayFn = delayFn,
+                isTransientFailure = { candidate ->
+                    candidate is SingleModelCallResult.Err &&
+                        (candidate.category == AiErrorCategory.TIMEOUT ||
+                            candidate.category == AiErrorCategory.NETWORK_OR_SERVER ||
+                            (candidate.category == AiErrorCategory.NO_INTERNET && connectivityProbe.isOnlineValidated()))
+                },
+                isConnectionError = { candidate ->
+                    candidate is SingleModelCallResult.Err &&
+                        (candidate.category == AiErrorCategory.NO_INTERNET ||
+                            candidate.category == AiErrorCategory.NETWORK_OR_SERVER)
+                },
+                onOfflineFastFail = {
+                    SingleModelCallResult.Err(
+                        httpCode = 0,
+                        category = AiErrorCategory.NO_INTERNET,
+                        message = "Internet connection unavailable. Reconnect and tap Retry.",
+                        canFallbackToNextModel = false
+                    )
                 }
-            } catch (_: TimeoutCancellationException) {
-                SingleModelCallResult.Err(
-                    httpCode = 0,
-                    category = AiErrorCategory.TIMEOUT,
-                    message = "Server timed out after ${timeoutMs / 1000} seconds.",
-                    canFallbackToNextModel = true
-                )
+            ) {
+                try {
+                    withTimeout(timeoutMs.toLong().coerceAtLeast(10_000L)) {
+                        resolvedUnaryExecutor.executeUnary(cleanKey, model.slug, payloadJson, timeoutMs)
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    SingleModelCallResult.Err(
+                        httpCode = 0,
+                        category = AiErrorCategory.TIMEOUT,
+                        message = "Server timed out after ${timeoutMs / 1000} seconds.",
+                        canFallbackToNextModel = true
+                    )
+                }
             }
 
             when (res) {
@@ -242,18 +322,27 @@ class DirectGeminiRestClient(
                     )
                 }
                 is SingleModelCallResult.Err -> {
-                    lastFailure = res
-                    if (res.category == AiErrorCategory.INVALID_KEY ||
-                        res.category == AiErrorCategory.NO_INTERNET ||
-                        res.category == AiErrorCategory.SAFETY_BLOCKED
-                    ) {
-                        return DirectRestAttempt.Failure(res.message, res.category, false)
+                    val normalizedErr = if (res.category == AiErrorCategory.NO_INTERNET && connectivityProbe.isOnlineValidated()) {
+                        res.copy(
+                            category = AiErrorCategory.NETWORK_OR_SERVER,
+                            message = "Temporary network hiccup while online. Tap Retry.",
+                            canFallbackToNextModel = true
+                        )
+                    } else {
+                        res
                     }
-                    if (res.canFallbackToNextModel) {
+                    lastFailure = normalizedErr
+                    if (normalizedErr.category == AiErrorCategory.INVALID_KEY ||
+                        normalizedErr.category == AiErrorCategory.NO_INTERNET ||
+                        normalizedErr.category == AiErrorCategory.SAFETY_BLOCKED
+                    ) {
+                        return DirectRestAttempt.Failure(normalizedErr.message, normalizedErr.category, false)
+                    }
+                    if (normalizedErr.canFallbackToNextModel) {
                         fallbackHits++
                         continue
                     }
-                    return DirectRestAttempt.Failure(res.message, res.category, false)
+                    return DirectRestAttempt.Failure(normalizedErr.message, normalizedErr.category, false)
                 }
             }
         }
@@ -488,7 +577,9 @@ class DirectGeminiRestClient(
     }
 }
 
-class HttpGeminiUnaryExecutor : GeminiUnaryExecutor {
+class HttpGeminiUnaryExecutor(
+    private val connectivityProbe: ConnectivityProbe = AlwaysOnlineProbe
+) : GeminiUnaryExecutor {
     override suspend fun executeUnary(
         apiKey: String,
         modelSlug: String,
@@ -548,11 +639,23 @@ class HttpGeminiUnaryExecutor : GeminiUnaryExecutor {
         } catch (_: InterruptedIOException) {
             SingleModelCallResult.Err(0, AiErrorCategory.TIMEOUT, "Server timed out after ${timeoutMs / 1000}s.", true)
         } catch (_: UnknownHostException) {
-            SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet connection. Connect to Wi-Fi or mobile data.", false)
+            if (connectivityProbe.isOnlineValidated()) {
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary DNS or route hiccup while online.", true)
+            } else {
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet connection. Connect to Wi-Fi or mobile data.", false)
+            }
         } catch (_: ConnectException) {
-            SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "Cannot reach Gemini servers. Check internet connection.", false)
+            if (connectivityProbe.isOnlineValidated()) {
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary server connection reset while online.", true)
+            } else {
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "Cannot reach Gemini servers. Check internet connection.", false)
+            }
         } catch (_: NoRouteToHostException) {
-            SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet route available.", false)
+            if (connectivityProbe.isOnlineValidated()) {
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary routing error while online.", true)
+            } else {
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet route available.", false)
+            }
         } catch (e: Exception) {
             SingleModelCallResult.Err(
                 httpCode = 0,
@@ -566,7 +669,9 @@ class HttpGeminiUnaryExecutor : GeminiUnaryExecutor {
     }
 }
 
-class HttpGeminiStreamExecutor : GeminiStreamExecutor {
+class HttpGeminiStreamExecutor(
+    private val connectivityProbe: ConnectivityProbe = AlwaysOnlineProbe
+) : GeminiStreamExecutor {
     override suspend fun executeStream(
         apiKey: String,
         modelSlug: String,
@@ -633,7 +738,7 @@ class HttpGeminiStreamExecutor : GeminiStreamExecutor {
 
             val full = sb.toString()
             if (safetyBlockMsg != null && full.isBlank()) {
-                return SingleModelCallResult.Err(200, AiErrorCategory.SAFETY_BLOCKED, safetyBlockMsg!!, false)
+                return SingleModelCallResult.Err(200, AiErrorCategory.SAFETY_BLOCKED, safetyBlockMsg, false)
             }
             if (full.isNotBlank()) {
                 SingleModelCallResult.Ok(full)
@@ -652,11 +757,23 @@ class HttpGeminiStreamExecutor : GeminiStreamExecutor {
         } catch (_: InterruptedIOException) {
             SingleModelCallResult.Err(0, AiErrorCategory.TIMEOUT, "Server timed out after ${timeoutMs / 1000}s.", true)
         } catch (_: UnknownHostException) {
-            SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet connection. Connect to Wi-Fi or mobile data.", false)
+            if (connectivityProbe.isOnlineValidated()) {
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary DNS hiccup while online.", true)
+            } else {
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet connection. Connect to Wi-Fi or mobile data.", false)
+            }
         } catch (_: ConnectException) {
-            SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "Cannot reach Gemini servers. Check internet connection.", false)
+            if (connectivityProbe.isOnlineValidated()) {
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary connection reset while online.", true)
+            } else {
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "Cannot reach Gemini servers. Check internet connection.", false)
+            }
         } catch (_: NoRouteToHostException) {
-            SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet route available.", false)
+            if (connectivityProbe.isOnlineValidated()) {
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary routing error while online.", true)
+            } else {
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet route available.", false)
+            }
         } catch (e: Exception) {
             SingleModelCallResult.Err(
                 httpCode = 0,

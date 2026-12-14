@@ -74,6 +74,7 @@ import com.example.model.AssistantLanguage
 import com.example.model.AssistantPersonality
 import com.example.model.ThemeMode
 import com.example.services.JarvisTaskNotifier
+import com.example.services.VoiceForegroundServiceState
 import com.example.ui.components.V3SectionHeader
 import com.example.ui.components.V3StatusPill
 import com.example.ui.components.V3SurfaceCard
@@ -121,7 +122,20 @@ fun SettingsCenterScreen(
     onExportMemory: () -> Unit,
     onClearChats: () -> Unit,
     onClearActionLogs: () -> Unit,
-    onResetAll: () -> Unit
+    onResetAll: () -> Unit,
+    fgVoiceServiceState: VoiceForegroundServiceState = VoiceForegroundServiceState(),
+    onSetAlwaysListen: (Boolean) -> Unit = {},
+    onOpenBatteryOptimization: () -> Unit = {},
+    onSetActionConfirmationRules: (
+        messages: Boolean?,
+        calls: Boolean?,
+        purchases: Boolean?,
+        deletions: Boolean?,
+        permissions: Boolean?,
+        personalShare: Boolean?
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onOpenPermissions: () -> Unit = {},
+    onOpenCapabilities: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val context = LocalContext.current
@@ -669,23 +683,59 @@ fun SettingsCenterScreen(
                 }
             }
 
-            // 5. Device Assistant & Accessibility
-            if (matches("device", "accessibility", "floating", "overlay", "permissions", "restricted")) {
+            // 5. Device Assistant, Permissions, Capabilities & Always Listen
+            if (matches("device", "accessibility", "floating", "overlay", "permissions", "capabilities", "always", "listen", "battery", "confirm", "safety")) {
                 item {
                     V3SurfaceCard {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = palette.accentCyan)
-                            V3SectionHeader(title = "Device Assistant & Floating Orb")
+                            V3SectionHeader(title = "Permissions, Always Listen & Safety")
                         }
                         Spacer(Modifier.height(8.dp))
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onOpenPermissions,
+                                modifier = Modifier.weight(1f).testTag("settings_open_permissions_btn")
+                            ) {
+                                Text("Permissions")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenCapabilities,
+                                modifier = Modifier.weight(1f).testTag("settings_open_capabilities_btn")
+                            ) {
+                                Text("Capabilities")
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Confirm sensitive phone actions", color = palette.textPrimary)
-                            Switch(checked = prefs.confirmSensitiveActions, onCheckedChange = onSetConfirmActions)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Always Listen (Background Voice)", color = palette.textPrimary)
+                                Text(
+                                    text = "${fgVoiceServiceState.statusText} • Uses persistent notification (with Stop Listening) and may increase battery use.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = prefs.alwaysListenEnabled,
+                                onCheckedChange = onSetAlwaysListen,
+                                modifier = Modifier.testTag("settings_always_listen_switch")
+                            )
                         }
+                        OutlinedButton(
+                            onClick = onOpenBatteryOptimization,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("settings_battery_opt_btn")
+                        ) {
+                            Text("Battery Optimization Exemption (Optional)")
+                        }
+
+                        Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -694,6 +744,91 @@ fun SettingsCenterScreen(
                             Text("Floating AI Orb over other apps", color = palette.textPrimary)
                             Switch(checked = isFloatingActive, onCheckedChange = { onToggleFloatingOrb() })
                         }
+
+                        Spacer(Modifier.height(10.dp))
+                        Text("Per-Action Confirmation Rules", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Confirm all sensitive actions", color = palette.textPrimary)
+                            Switch(checked = prefs.confirmSensitiveActions, onCheckedChange = onSetConfirmActions)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Sending messages & emails", color = palette.textSecondary)
+                            Switch(
+                                checked = prefs.confirmMessagesActions,
+                                onCheckedChange = { onSetActionConfirmationRules(it, null, null, null, null, null) },
+                                modifier = Modifier.testTag("settings_confirm_messages_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Making phone calls", color = palette.textSecondary)
+                            Switch(
+                                checked = prefs.confirmCallActions,
+                                onCheckedChange = { onSetActionConfirmationRules(null, it, null, null, null, null) },
+                                modifier = Modifier.testTag("settings_confirm_calls_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Payments & purchases", color = palette.textSecondary)
+                            Switch(
+                                checked = prefs.confirmPurchaseActions,
+                                onCheckedChange = { onSetActionConfirmationRules(null, null, it, null, null, null) },
+                                modifier = Modifier.testTag("settings_confirm_purchases_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Deleting files or data", color = palette.textSecondary)
+                            Switch(
+                                checked = prefs.confirmDeleteActions,
+                                onCheckedChange = { onSetActionConfirmationRules(null, null, null, it, null, null) },
+                                modifier = Modifier.testTag("settings_confirm_deletions_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Changing permissions & settings", color = palette.textSecondary)
+                            Switch(
+                                checked = prefs.confirmPermissionActions,
+                                onCheckedChange = { onSetActionConfirmationRules(null, null, null, null, it, null) },
+                                modifier = Modifier.testTag("settings_confirm_permissions_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Sharing personal info", color = palette.textSecondary)
+                            Switch(
+                                checked = prefs.confirmPersonalShareActions,
+                                onCheckedChange = { onSetActionConfirmationRules(null, null, null, null, null, it) },
+                                modifier = Modifier.testTag("settings_confirm_share_switch")
+                            )
+                        }
+
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(onClick = onOpenDeviceAssistant, modifier = Modifier.fillMaxWidth()) {
                             Text(if (accessibilityEnabled) "Open Device Hub (Accessibility On)" else "Open Accessibility Setup Wizard")

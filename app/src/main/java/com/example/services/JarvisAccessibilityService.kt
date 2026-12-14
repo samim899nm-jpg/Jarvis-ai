@@ -1,10 +1,12 @@
 package com.example.services
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
@@ -17,12 +19,20 @@ data class ScreenInspectionSnapshot(
     val activePackage: String = "",
     val visibleText: String = "",
     val hasEditableField: Boolean = false,
-    val clickableLabels: List<String> = emptyList()
+    val clickableLabels: List<String> = emptyList(),
+    val isProtected: Boolean = false,
+    val protectionReason: String = ""
+)
+
+data class ProtectedScreenGuardResult(
+    val isProtected: Boolean,
+    val reason: String = ""
 )
 
 /**
  * User-approved AccessibilityService for explicit on-demand navigation,
  * UI interaction, code/text insertion into editors, and non-password screen understanding.
+ * Enforces strict guards against lock screens, password/PIN fields, secure windows, and system permission dialogs.
  */
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -55,6 +65,12 @@ class JarvisAccessibilityService : AccessibilityService() {
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+        private val PROTECTED_PERMISSION_PACKAGES = setOf(
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.samsung.android.permissioncontroller"
+        )
+
         fun isEnabled(context: Context): Boolean {
             if (instance != null && _isConnected.value) return true
             val expectedComponent = ComponentName(context, JarvisAccessibilityService::class.java).flattenToString()
@@ -63,6 +79,72 @@ class JarvisAccessibilityService : AccessibilityService() {
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ).orEmpty()
             return enabledServices.split(':').any { it.equals(expectedComponent, ignoreCase = true) }
+        }
+
+        fun checkProtectedScreen(context: Context? = null): ProtectedScreenGuardResult {
+            val ctx = context ?: instance
+            if (ctx != null) {
+                val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                if (km?.isKeyguardLocked == true) {
+                    return ProtectedScreenGuardResult(
+                        isProtected = true,
+                        reason = "Screen is locked. Unlock your phone manually so Jarvis can continue."
+                    )
+                }
+            }
+
+            val service = instance ?: return ProtectedScreenGuardResult(false)
+            val root = service.rootInActiveWindow
+                ?: return ProtectedScreenGuardResult(
+                    isProtected = true,
+                    reason = "Active window is protected (FLAG_SECURE or system prompt). Complete this step manually."
+                )
+
+            val pkg = root.packageName?.toString().orEmpty().lowercase()
+            if (pkg in PROTECTED_PERMISSION_PACKAGES) {
+                return ProtectedScreenGuardResult(
+                    isProtected = true,
+                    reason = "Android permission dialogs must be confirmed manually by you."
+                )
+            }
+
+            var detectedProtectedField: String? = null
+            fun scanForSensitiveUi(node: AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || depth > 24 || detectedProtectedField != null) return
+                if (node.isPassword) {
+                    detectedProtectedField = "Password or PIN field detected. Complete this entry manually."
+                    return
+                }
+                val combined = "${node.text ?: ""} ${node.contentDescription ?: ""} ${node.hintText ?: ""}".lowercase()
+                if (pkg == "com.android.settings" && (
+                        "confirm your pin" in combined ||
+                            "confirm your pattern" in combined ||
+                            "confirm your password" in combined ||
+                            "biometric" in combined ||
+                            "restricted settings" in combined
+                        )
+                ) {
+                    detectedProtectedField = "System security confirmation screen detected. Complete it manually."
+                    return
+                }
+                for (i in 0 until node.childCount) {
+                    scanForSensitiveUi(node.getChild(i), depth + 1)
+                }
+            }
+            scanForSensitiveUi(root, 0)
+
+            return detectedProtectedField?.let {
+                ProtectedScreenGuardResult(isProtected = true, reason = it)
+            } ?: ProtectedScreenGuardResult(false)
+        }
+
+        fun launchIntentFromAccessibility(intent: Intent): Boolean {
+            val service = instance ?: return false
+            return runCatching {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                service.startActivity(intent)
+                true
+            }.getOrDefault(false)
         }
 
         fun performHome(): Boolean = instance?.performGlobalAction(GLOBAL_ACTION_HOME) == true
@@ -82,6 +164,13 @@ class JarvisAccessibilityService : AccessibilityService() {
          * ONLY when explicitly triggered by the user via JARVIS Vision / Floating Overlay.
          */
         fun collectVisibleScreenContext(maxChars: Int = 4500): ScreenInspectionSnapshot {
+            val guard = checkProtectedScreen()
+            if (guard.isProtected) {
+                return ScreenInspectionSnapshot(
+                    isProtected = true,
+                    protectionReason = guard.reason
+                )
+            }
             val service = instance ?: return ScreenInspectionSnapshot()
             val root = service.rootInActiveWindow ?: return ScreenInspectionSnapshot()
             val pkg = root.packageName?.toString().orEmpty()
@@ -133,6 +222,7 @@ class JarvisAccessibilityService : AccessibilityService() {
          * and performs Accessibility click on it (or its closest clickable parent).
          */
         fun clickNodeByText(targetText: String): Boolean {
+            if (checkProtectedScreen().isProtected) return false
             val clean = targetText.trim()
             if (clean.isBlank()) return false
             val service = instance ?: return false
@@ -143,7 +233,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 var cur: AccessibilityNodeInfo? = node
                 var hops = 0
                 while (cur != null && hops < 5) {
-                    if (cur.isClickable && cur.isEnabled) {
+                    if (cur.isClickable && cur.isEnabled && !cur.isPassword) {
                         if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                             return true
                         }
@@ -153,9 +243,8 @@ class JarvisAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // Fallback traversal matching contentDescription
             fun findByDesc(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
-                if (node == null || depth > 25) return null
+                if (node == null || depth > 25 || node.isPassword) return null
                 val d = node.contentDescription?.toString().orEmpty()
                 val t = node.text?.toString().orEmpty()
                 if (d.contains(clean, ignoreCase = true) || t.contains(clean, ignoreCase = true)) {
@@ -180,7 +269,16 @@ class JarvisAccessibilityService : AccessibilityService() {
             return false
         }
 
+        fun pressSendOrSubmit(): Boolean {
+            if (checkProtectedScreen().isProtected) return false
+            for (label in listOf("Send", "Search", "Submit", "Post", "Done", "Go")) {
+                if (clickNodeByText(label)) return true
+            }
+            return false
+        }
+
         fun scrollScreen(forward: Boolean): Boolean {
+            if (checkProtectedScreen().isProtected) return false
             val service = instance ?: return false
             val root = service.rootInActiveWindow ?: return false
             val action = if (forward) {
@@ -210,6 +308,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText("JARVIS Output", text))
 
+            if (checkProtectedScreen(context).isProtected) return false
             val service = instance ?: return false
             val root = service.rootInActiveWindow ?: return false
 
@@ -238,3 +337,4 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 }
+

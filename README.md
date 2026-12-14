@@ -1,43 +1,52 @@
 # Jarvis AI Assistant (Android)
 
-**Jarvis** is an Android AI assistant built in Kotlin and Jetpack Compose (`minSdk 26`, `targetSdk 36`). It connects directly to Google Gemini using **only a Google Gemini API key** — no manual model setup, no model picker, and no legacy Gemini models.
+**Jarvis** is an Android AI assistant built in Kotlin and Jetpack Compose (`minSdk 26`, `targetSdk 36`). It connects directly to Google Gemini using **only a Google Gemini API key** — with no manual model selection, no hardcoded legacy models, isolated Chat vs Voice mics, Phonetic Banglish-to-Bangla support, persistent Chat History, Always Listen background voice service, and safe Accessibility automation.
 
 ---
 
-## Key Capabilities
+## First-Run Setup Guide
 
-- **One-Step Gemini API Key Setup:** Enter your Gemini API key once in onboarding or **Settings -> Gemini API Key**. Whitespace is trimmed automatically, and the key is encrypted with **Android Keystore AES-256-GCM** (never saved in plaintext or written to logs).
-- **Automatic Model Discovery & Fallback:** On key save (and every 24 hours, or when the key changes), Jarvis queries Google's `/v1beta/models` endpoint, excludes deprecated, legacy, unstable, paid-only, and Gemini `2.x` or older models, sorts eligible free-tier `generateContent` models newest-first, and automatically falls back across discovered models on rate limit (`429`), quota, or model-unavailable (`404`) errors.
-- **Unbreakable Chat & Draft Survival:** Messages sent while a response is streaming queue automatically (FIFO), requests support instant **Cancel**, explicit errors always expose a **Retry** button, and conversation IDs and unsent input drafts survive rotation and process recreation.
-- **Natural AI Voice & Lite Mode:** Includes Lite Mode defaults for low-end devices, Gemini AI natural speech personas with automatic Android Neural TTS fallback, and multilingual voice/chat support.
-- **Real-Time Heads-Up Notifications & Persistent Reminders:** High-importance heads-up notifications alert you when a reply finishes in the background (tapping opens the exact conversation) or when a scheduled reminder fires (`AlarmManager` + Room persistence across restarts and device reboots).
+### 1. First-Run Permissions (One-Time)
+On initial launch after installing Jarvis, a dedicated Permission Onboarding screen appears **once** before API key setup with the 4 core permissions:
+1. **Microphone** — Voice input in Chat and Voice Mode.
+2. **Notifications** — Heads-up replies, scheduled reminders, and Always Listen controls.
+3. **Display Over Other Apps** — Floating assistant orb bubble.
+4. **Media & Chosen Files** — Attaching photos or documents via Android's secure picker.
 
----
+Every card updates immediately with a green **Allowed** badge when granted (motion is skipped automatically if Android *Remove animations* is enabled). Tapping **Continue** skips any ungranted permissions safely without blocking the app and advances to API key setup.
 
-## Setup Steps
-
-### 1. Build or Install
-- **Prebuilt APK:** Download `Jarvis-AI-v3.0.0-debug.apk` from the repository's **Releases** page and install it on an Android 8.0+ (`minSdk 26`) device.
-- **Build from Source:**
-  ```bash
-  ./gradlew :app:assembleDebug
-  ```
-  Run unit and Robolectric tests locally:
-  ```bash
-  ./gradlew :app:testDebugUnitTest
-  ```
-
-### 2. How to Get a Google Gemini API Key
+### 2. Google Gemini API Key Setup
 1. Open [Google AI Studio API Keys](https://aistudio.google.com/apikey) and sign in with your Google account.
-2. Click **Create API key** and select (or create) a Google Cloud project.
-3. Copy the generated key (`AIza...` or `AQ....`).
-4. Open **Jarvis** -> onboarding screen or **Settings -> Gemini API Key**, paste the key, and tap **Save & Connect**.
+2. Click **Create API key** (`AIza...` or `AQ....`).
+3. Paste the key on the Gemini API Setup screen (or **Settings -> Gemini API Key**) and tap **Save & Connect**.
+4. Jarvis trims whitespace automatically, encrypts the key in **Android Keystore AES-256-GCM** (excluded from cloud backups), discovers the newest eligible free-tier `generateContent` Gemini model, and launches **directly into Chat**.
 
-> Jarvis automatically discovers the newest free-tier Gemini model available for your key and validates it with a lightweight request.
+### 3. Accessibility Automation Setup (Optional)
+- To allow Jarvis to perform explicit multi-step UI automation (opening apps, scrolling, reading safe screen text, pasting text, or pressing Send when confirmed), open **Settings -> Accessibility Setup Wizard** (or **Permissions -> Accessibility Helper Service -> Open Settings**).
+- Under Android *Installed Apps*, enable **Jarvis Device Control Helper**.
+- Safety guardrails ensure Jarvis never reads or interacts with lock screens, `FLAG_SECURE` windows, password/PIN fields, permission dialogs, or security confirmation screens.
 
-### 3. How to Grant Notification Permission (Android 13+)
-- During onboarding or inside **Settings -> Notifications & Reminders**, tap **Enable Notifications** (or **Permissions**) and select **Allow** on the system prompt.
-- If you previously denied notifications, Jarvis continues working normally and shows a non-blocking link in **Settings -> App Settings**. Open **Android Settings -> Apps -> Jarvis -> Notifications** and enable notifications to receive heads-up alerts for background replies and reminders.
+### 4. Mic, Auto Speech, Phonetic Mode & Notifications
+- **Chat Mic vs Voice Mode Orb:** Tapping the microphone inside Chat dictates and sends messages **only inside the current conversation** without opening Voice Mode or animating the Voice Orb. Voice Mode (`Voice` tab) operates independently with the animated Orb.
+- **Auto Voice Speech Mode & Phonetic Mode (BN):** Both default to **Off** and stay synchronized between Chat and Voice Mode. Enabling **Phonetic (BN)** transliterates Banglish/English-phonetic text into Bangla Unicode and instructs Gemini to respond in clear Bangla script.
+- **Notifications (Android 13+):** Allow Notifications to receive background AI replies (tapping opens the saved thread), reminders, and quick-action Open buttons when background app launches are blocked by Android.
+
+### 5. Always Listen & Battery Impact Note
+- Enable **Always Listen** in **Settings -> Permissions, Always Listen & Safety** for hands-free background listening.
+- Because continuous microphone monitoring and recognition keep a persistent foreground notification active, **Always Listen may increase battery consumption**. You can stop it in 1 tap from the notification's **Stop Listening** button or the Settings switch.
+- If Android OEM battery savers stop Always Listen prematurely, tap **Battery Optimization Exemption (Optional)** in Settings or Capabilities.
+
+---
+
+## Build & Test Commands
+
+```bash
+# Build Debug APK
+./gradlew :app:assembleDebug
+
+# Run Unit & Robolectric Tests
+./gradlew :app:testDebugUnitTest
+```
 
 ---
 
@@ -45,19 +54,17 @@
 
 | Symptom | Likely Cause | What to Do |
 | --- | --- | --- |
-| **Invalid API Key** on save | Key is incomplete, revoked, or belongs to a disabled project | Re-copy the full key from Google AI Studio (`AIza...` or `AQ....`), paste again in **Settings -> Gemini API Key**, and tap **Save & Connect**. |
-| **No Internet Connection** | Wi-Fi/mobile data off or captive portal | Reconnect to the internet and tap **Retry** in Settings or on the chat error banner. |
-| **Rate Limit Reached / Quota Exceeded** | Free-tier requests-per-minute or daily limit exhausted | Jarvis automatically tries alternate newest models first. Wait a minute and tap **Retry**, or check your Google AI Studio usage. |
-| **Request Timed Out (60s)** | Slow network or busy Gemini servers | Tap **Cancel Request** if stuck, check connectivity, and tap **Retry**. |
-| **Heads-Up Notifications Not Appearing** | `POST_NOTIFICATIONS` denied, Do Not Disturb on, or battery optimization active | Open **Settings -> Notifications & Reminders -> App Settings** to enable high-priority notifications and disable aggressive battery restriction for reminders. |
-| **Resetting Everything** | Want to switch keys or clear local data | Tap **Remove Key** in **Settings -> Gemini API Key** to wipe the encrypted key, cached model list, and conversation state. |
+| **API Key Rejected** banner in Chat | Stored key was revoked or restricted | Chat stays open without erasing your key; tap **Replace Key** to enter a valid Gemini API key. |
+| **No Internet** message | Wi-Fi / mobile data lacks validated internet | Jarvis checks `NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_VALIDATED` and retries `1s, 2s, 4s` automatically while online before showing any connection error. Tap **Retry** once back online. |
+| **Always Listen stopped / Mic blocked** | Screen locked, mic busy in another app, or permission revoked | Tap the actionable notification alert or open **Settings -> Permissions** to restore Microphone access. |
+| **Automation needs Accessibility** | Optional Accessibility service is off | Jarvis executes what Android Intents allow and shows a 1-tap **Enable** button to turn on Accessibility. |
+| **Resetting Key & Chats** | Want to clear credentials and start fresh | Tap **Remove Key** in **Settings -> Gemini API Key** to wipe the key, model cache, and chats while keeping initial onboarding completed. |
 
 ---
 
 ## Limits Outside the App's Control
 
-Because Jarvis communicates directly with Google's Gemini API using your personal key, the following behaviors depend on Google and Android OS policies rather than the app itself:
-1. **Google Free-Tier Quotas & Rate Limits:** Requests per minute (RPM), tokens per minute (TPM), and daily request limits (RPD) are enforced server-side by Google AI Studio and vary by account, region, and billing tier.
-2. **Model Availability per Key & Region:** Jarvis can only use `generateContent` models (`>= 3.0`) that Google's `/v1beta/models` endpoint returns as active and free-tier eligible for your API key and country/region. If all eligible models experience outages or exhausted daily quotas simultaneously, no new replies can be generated until quotas reset.
-3. **Android Exact Alarm & Battery Restrictions:** On Android 12+ (`API 31+`), if "Alarms & reminders" exact alarm access is restricted or a manufacturer kills background processes aggressively (Doze/OEM battery savers), Android may deliver scheduled reminder notifications slightly inexactly.
-4. **Safety Filters:** Prompts or outputs flagged by Google Gemini server-side safety policies (`promptFeedback` / `SAFETY`) cannot be bypassed by the client and require rephrasing the prompt.
+1. **Google Free-Tier Rate & Quota Limits:** RPM, TPM, and RPD limits are enforced server-side by Google AI Studio and vary by project and region.
+2. **Android Background Launch & Permission Dialog Restrictions:** Android blocks apps in the background from opening other apps directly without Accessibility/foreground state, and Android prevents any Accessibility service from auto-clicking system permission/PIN dialogs.
+3. **OEM Battery Management:** Vendor-specific battery killers may restrict long-running foreground services unless battery optimization exemption is granted by the user.
+4. **Google Gemini Safety Filters:** Server-side safety blocks (`SAFETY`) cannot be overridden client-side.

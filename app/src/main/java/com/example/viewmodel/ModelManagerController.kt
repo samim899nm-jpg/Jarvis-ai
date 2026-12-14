@@ -36,7 +36,8 @@ data class ModelManagerUiState(
     val discoveredChatModels: List<DiscoveredGeminiModel> = emptyList(),
     val discoveredTtsModels: List<DiscoveredGeminiModel> = emptyList(),
     val healthOk: Boolean? = null,
-    val healthSummary: String = "Add your Google Gemini API key to connect."
+    val healthSummary: String = "Add your Google Gemini API key to connect.",
+    val lastKeyRejectedInChat: Boolean = false
 )
 
 class ModelManagerController(
@@ -218,9 +219,28 @@ class ModelManagerController(
     fun recordActiveModelUsed(displayName: String) {
         val clean = displayName.trim()
         if (clean.isBlank()) return
-        if (_state.value.activeModelDisplayName != clean) {
-            _state.value = _state.value.copy(activeModelDisplayName = clean)
+        if (_state.value.activeModelDisplayName != clean || _state.value.lastKeyRejectedInChat) {
+            _state.value = _state.value.copy(
+                activeModelDisplayName = clean,
+                lastKeyRejectedInChat = false
+            )
             scope.launch { prefsRepo.setActiveDiscoveredModelName(clean) }
+        }
+    }
+
+    fun markKeyRejectedInChat(reason: String = "Your stored Gemini API key was rejected.") {
+        _state.value = _state.value.copy(
+            connectionStatus = KeyConnectionStatus.ERROR,
+            errorCategory = AiErrorCategory.INVALID_KEY,
+            statusMessage = reason,
+            healthOk = false,
+            lastKeyRejectedInChat = true
+        )
+    }
+
+    fun clearKeyRejectedFlag() {
+        if (_state.value.lastKeyRejectedInChat) {
+            _state.value = _state.value.copy(lastKeyRejectedInChat = false)
         }
     }
 

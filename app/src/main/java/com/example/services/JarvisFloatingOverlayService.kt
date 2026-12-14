@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -31,11 +32,13 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.ai.SpeechCleaner
 import com.example.controllers.JarvisBackgroundCoordinator
+import com.example.data.local.JarvisDatabase
 import com.example.data.local.JarvisUserPreferences
 import com.example.data.local.UserPreferencesRepository
 import com.example.model.AssistantLanguage
@@ -43,11 +46,13 @@ import com.example.voice.VoiceCatalogAdvisor
 import com.example.voice.VoiceOptionItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -80,8 +85,13 @@ class JarvisFloatingOverlayService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var coordinator: JarvisBackgroundCoordinator
     private lateinit var prefsRepo: UserPreferencesRepository
+    private lateinit var db: JarvisDatabase
     private var latestPrefs: JarvisUserPreferences = JarvisUserPreferences()
     private var hasRestoredOverlayPos = false
+    private var activeCommandJob: Job? = null
+    private var lastCommandText: String = ""
+    private var retryOverlayBtn: TextView? = null
+    private var stopCommandBtn: TextView? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -89,6 +99,7 @@ class JarvisFloatingOverlayService : Service() {
         super.onCreate()
         coordinator = JarvisBackgroundCoordinator(this)
         prefsRepo = UserPreferencesRepository(this)
+        db = JarvisDatabase.getInstance(this)
         createNotificationChannel()
 
         tts = TextToSpeech(this) { status ->
@@ -166,7 +177,29 @@ class JarvisFloatingOverlayService : Service() {
             return START_NOT_STICKY
         }
 
-        startForeground(NOTIFICATION_ID, buildNotification("Tap Floating Orb anywhere on screen"))
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val fgsTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification("Tap Floating Orb anywhere on screen"),
+                fgsTypes
+            )
+        }
 
         if (!Settings.canDrawOverlays(this)) {
             updateOverlayStatus("Grant 'Display over other apps' in Android Settings to show the floating orb.")
@@ -310,10 +343,24 @@ class JarvisFloatingOverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val minBtn = makePillButton("Min", "#191E23", "#9CA8B4") { togglePanelExpanded() }
-        val stopBtn = makePillButton("Close", "#2A1215", "#EF4444") { stopSelfCleanly() }
+        val stopCmd = makePillButton("Stop", "#2A1215", "#FBBF24") {
+            coordinator.stopAutomation()
+            activeCommandJob?.cancel()
+            activeCommandJob = null
+            stopCommandBtn?.visibility = View.GONE
+            updateOverlayStatus("Stopped.")
+        }.apply { visibility = View.GONE }
+        stopCommandBtn = stopCmd
+        val retryBtn = makePillButton("Retry", "#103224", "#34D399") {
+            if (lastCommandText.isNotBlank()) runBackgroundCommand(lastCommandText)
+        }.apply { visibility = View.GONE }
+        retryOverlayBtn = retryBtn
+        val closeBtn = makePillButton("Close", "#2A1215", "#EF4444") { stopSelfCleanly() }
         headerRow.addView(title)
+        headerRow.addView(stopCmd)
+        headerRow.addView(retryBtn)
         headerRow.addView(minBtn)
-        headerRow.addView(stopBtn)
+        headerRow.addView(closeBtn)
         panel.addView(headerRow)
 
         val statusScroll = ScrollView(this).apply {
@@ -492,19 +539,30 @@ class JarvisFloatingOverlayService : Service() {
     }
 
     private fun runBackgroundCommand(command: String) {
+        lastCommandText = command
+        activeCommandJob?.cancel()
+        retryOverlayBtn?.visibility = View.GONE
+        stopCommandBtn?.visibility = View.VISIBLE
         updateOverlayStatus("Working: \"$command\"...")
         val wasExpanded = panelView?.visibility == View.VISIBLE
         if (wasExpanded) {
             panelView?.visibility = View.INVISIBLE
         }
 
-        serviceScope.launch {
+        activeCommandJob = serviceScope.launch {
+            val activeSessionId = runCatching {
+                db.conversationDao().observeSessions().firstOrNull()?.firstOrNull()?.id
+            }.getOrNull() ?: System.currentTimeMillis()
             val report = coordinator.executePromptWithVisionContext(
                 rawCommand = command,
                 language = latestPrefs.language,
                 includeScreenContext = true,
-                postNotification = true
+                postNotification = true,
+                persistSessionId = activeSessionId,
+                isAppForeground = false
             )
+            stopCommandBtn?.visibility = View.GONE
+            retryOverlayBtn?.visibility = if (report.isError) View.VISIBLE else View.GONE
             if (wasExpanded) {
                 panelView?.visibility = View.VISIBLE
             }

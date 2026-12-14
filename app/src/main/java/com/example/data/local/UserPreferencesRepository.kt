@@ -55,6 +55,15 @@ data class JarvisUserPreferences(
     val saveChatHistory: Boolean = true,
     val privacyStrictMode: Boolean = false,
     val backgroundVoiceEnabled: Boolean = false,
+    val alwaysListenEnabled: Boolean = false,
+    val autoVoiceSpeechEnabled: Boolean = false,
+    val phoneticBanglaModeEnabled: Boolean = false,
+    val confirmMessagesActions: Boolean = true,
+    val confirmCallActions: Boolean = true,
+    val confirmPurchaseActions: Boolean = true,
+    val confirmDeleteActions: Boolean = true,
+    val confirmPermissionActions: Boolean = true,
+    val confirmPersonalShareActions: Boolean = true,
     val overlayX: Int = 24,
     val overlayY: Int = 180
 )
@@ -104,6 +113,15 @@ class UserPreferencesRepository(private val context: Context) {
         val SAVE_CHAT_HISTORY = booleanPreferencesKey("save_chat_history")
         val PRIVACY_STRICT = booleanPreferencesKey("privacy_strict")
         val BG_VOICE_ENABLED = booleanPreferencesKey("bg_voice_enabled")
+        val ALWAYS_LISTEN_ENABLED = booleanPreferencesKey("rev8_always_listen_enabled")
+        val AUTO_VOICE_SPEECH_ENABLED = booleanPreferencesKey("rev8_auto_voice_speech_enabled")
+        val PHONETIC_BANGLA_MODE_ENABLED = booleanPreferencesKey("rev8_phonetic_bangla_mode_enabled")
+        val CONFIRM_MESSAGES_ACTIONS = booleanPreferencesKey("rev8_confirm_messages_actions")
+        val CONFIRM_CALL_ACTIONS = booleanPreferencesKey("rev8_confirm_call_actions")
+        val CONFIRM_PURCHASE_ACTIONS = booleanPreferencesKey("rev8_confirm_purchase_actions")
+        val CONFIRM_DELETE_ACTIONS = booleanPreferencesKey("rev8_confirm_delete_actions")
+        val CONFIRM_PERMISSION_ACTIONS = booleanPreferencesKey("rev8_confirm_permission_actions")
+        val CONFIRM_PERSONAL_SHARE_ACTIONS = booleanPreferencesKey("rev8_confirm_personal_share_actions")
         val OVERLAY_X = intPreferencesKey("v3_overlay_x")
         val OVERLAY_Y = intPreferencesKey("v3_overlay_y")
     }
@@ -145,6 +163,15 @@ class UserPreferencesRepository(private val context: Context) {
             saveChatHistory = p[Keys.SAVE_CHAT_HISTORY] ?: true,
             privacyStrictMode = p[Keys.PRIVACY_STRICT] ?: false,
             backgroundVoiceEnabled = p[Keys.BG_VOICE_ENABLED] ?: false,
+            alwaysListenEnabled = p[Keys.ALWAYS_LISTEN_ENABLED] ?: (p[Keys.BG_VOICE_ENABLED] ?: false),
+            autoVoiceSpeechEnabled = p[Keys.AUTO_VOICE_SPEECH_ENABLED] ?: false,
+            phoneticBanglaModeEnabled = p[Keys.PHONETIC_BANGLA_MODE_ENABLED] ?: false,
+            confirmMessagesActions = p[Keys.CONFIRM_MESSAGES_ACTIONS] ?: true,
+            confirmCallActions = p[Keys.CONFIRM_CALL_ACTIONS] ?: true,
+            confirmPurchaseActions = p[Keys.CONFIRM_PURCHASE_ACTIONS] ?: true,
+            confirmDeleteActions = p[Keys.CONFIRM_DELETE_ACTIONS] ?: true,
+            confirmPermissionActions = p[Keys.CONFIRM_PERMISSION_ACTIONS] ?: true,
+            confirmPersonalShareActions = p[Keys.CONFIRM_PERSONAL_SHARE_ACTIONS] ?: true,
             overlayX = p[Keys.OVERLAY_X] ?: 24,
             overlayY = p[Keys.OVERLAY_Y] ?: 180
         )
@@ -315,8 +342,56 @@ class UserPreferencesRepository(private val context: Context) {
         context.jarvisPrefsDataStore.edit {
             if (saveHistory != null) it[Keys.SAVE_CHAT_HISTORY] = saveHistory
             if (strictMode != null) it[Keys.PRIVACY_STRICT] = strictMode
-            if (bgVoice != null) it[Keys.BG_VOICE_ENABLED] = bgVoice
+            if (bgVoice != null) {
+                it[Keys.BG_VOICE_ENABLED] = bgVoice
+                it[Keys.ALWAYS_LISTEN_ENABLED] = bgVoice
+            }
         }
+    }
+
+    suspend fun setAlwaysListenEnabled(enabled: Boolean) {
+        context.jarvisPrefsDataStore.edit {
+            it[Keys.ALWAYS_LISTEN_ENABLED] = enabled
+            it[Keys.BG_VOICE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAutoVoiceSpeechEnabled(enabled: Boolean) {
+        context.jarvisPrefsDataStore.edit { it[Keys.AUTO_VOICE_SPEECH_ENABLED] = enabled }
+    }
+
+    suspend fun setPhoneticBanglaModeEnabled(enabled: Boolean) {
+        context.jarvisPrefsDataStore.edit { it[Keys.PHONETIC_BANGLA_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setActionConfirmationRules(
+        messages: Boolean? = null,
+        calls: Boolean? = null,
+        purchases: Boolean? = null,
+        deletions: Boolean? = null,
+        permissions: Boolean? = null,
+        personalShare: Boolean? = null
+    ) {
+        context.jarvisPrefsDataStore.edit {
+            if (messages != null) it[Keys.CONFIRM_MESSAGES_ACTIONS] = messages
+            if (calls != null) it[Keys.CONFIRM_CALL_ACTIONS] = calls
+            if (purchases != null) it[Keys.CONFIRM_PURCHASE_ACTIONS] = purchases
+            if (deletions != null) it[Keys.CONFIRM_DELETE_ACTIONS] = deletions
+            if (permissions != null) it[Keys.CONFIRM_PERMISSION_ACTIONS] = permissions
+            if (personalShare != null) it[Keys.CONFIRM_PERSONAL_SHARE_ACTIONS] = personalShare
+        }
+    }
+
+    fun isPermissionOnboardingCompleted(): Boolean = credentialStore.isPermissionOnboardingCompleted()
+
+    fun setPermissionOnboardingCompleted(completed: Boolean) {
+        credentialStore.setPermissionOnboardingCompleted(completed)
+    }
+
+    fun isFileAccessAcknowledged(): Boolean = credentialStore.isFileAccessAcknowledged()
+
+    fun setFileAccessAcknowledged(acknowledged: Boolean) {
+        credentialStore.setFileAccessAcknowledged(acknowledged)
     }
 
     suspend fun saveOverlayPosition(x: Int, y: Int) {

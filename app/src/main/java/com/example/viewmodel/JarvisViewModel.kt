@@ -1,7 +1,11 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -13,6 +17,7 @@ import com.example.ai.SpeedMode
 import com.example.coding.CodingStudioController
 import com.example.controllers.AndroidDeviceController
 import com.example.controllers.DeviceTelemetryProvider
+import com.example.controllers.JarvisBackgroundCoordinator
 import com.example.data.local.ActionLogEntity
 import com.example.data.local.ActionLogRepository
 import com.example.data.local.JarvisDatabase
@@ -36,6 +41,7 @@ import com.example.model.InstalledAppInfo
 import com.example.model.JarvisToolId
 import com.example.model.PendingConfirmation
 import com.example.model.PermissionStatusItem
+import com.example.model.SensitiveConfirmationCategory
 import com.example.model.StructuredAction
 import com.example.model.ThemeMode
 import com.example.model.VerificationStatus
@@ -46,8 +52,11 @@ import com.example.services.JarvisTaskNotifier
 import com.example.services.JarvisVoiceForegroundService
 import com.example.services.ReminderScheduler
 import com.example.services.VoiceForegroundServiceState
+import com.example.voice.ChatInputMicState
+import com.example.voice.ChatInputVoiceHelper
 import com.example.voice.FemaleVoiceManager
 import com.example.voice.FemaleVoiceUiState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -84,11 +93,23 @@ class JarvisViewModel(
     private val controller = AndroidDeviceController(application, telemetryProvider)
     private val localInterpreter: AiCommandInterpreter = SampleAiCommandInterpreter()
     private val aiRepo = GeminiAiRepository(application)
+    private val backgroundCoordinator = JarvisBackgroundCoordinator(application, aiRepo)
     private val actionLogRepo = ActionLogRepository(db.actionLogDao())
     private val prefsRepo = UserPreferencesRepository(application)
 
     @Volatile
     private var appInForeground: Boolean = true
+
+    private val _permissionOnboardingCompleted = MutableStateFlow(prefsRepo.isPermissionOnboardingCompleted())
+    val permissionOnboardingCompleted: StateFlow<Boolean> = _permissionOnboardingCompleted.asStateFlow()
+
+    private val _fileAccessAcknowledged = MutableStateFlow(prefsRepo.isFileAccessAcknowledged())
+    val fileAccessAcknowledged: StateFlow<Boolean> = _fileAccessAcknowledged.asStateFlow()
+
+    private val _needsAccessibilitySetupBanner = MutableStateFlow(false)
+    val needsAccessibilitySetupBanner: StateFlow<Boolean> = _needsAccessibilitySetupBanner.asStateFlow()
+
+    private var automationJob: Job? = null
 
     val userPrefs: StateFlow<JarvisUserPreferences> = prefsRepo.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), JarvisUserPreferences())
@@ -105,6 +126,15 @@ class JarvisViewModel(
     private val femaleVoiceManager = FemaleVoiceManager(application) { transcript ->
         handleUnifiedUserInput(transcript, CommandSource.VOICE)
     }
+
+    // Completely separate mic pipeline strictly for Chat composer — never triggers Voice Orb or Voice route
+    private val chatInputVoiceHelper = ChatInputVoiceHelper(application) { transcript ->
+        updateChatDraft("")
+        handleUnifiedUserInput(transcript, CommandSource.TEXT)
+    }
+
+    val chatMicState: StateFlow<ChatInputMicState> = chatInputVoiceHelper.state
+    val automationRunning: StateFlow<Boolean> = backgroundCoordinator.automationRunning
 
     val chatController = ChatSessionController(
         dao = db.conversationDao(),
@@ -245,6 +275,27 @@ class JarvisViewModel(
         }
     }
 
+    fun completePermissionOnboarding() {
+        prefsRepo.setPermissionOnboardingCompleted(true)
+        _permissionOnboardingCompleted.value = true
+    }
+
+    fun acknowledgeFileAccess() {
+        prefsRepo.setFileAccessAcknowledged(true)
+        _fileAccessAcknowledged.value = true
+        refreshSystemSnapshot()
+    }
+
+    fun dismissAccessibilitySetupBanner() {
+        _needsAccessibilitySetupBanner.value = false
+    }
+
+    fun stopOnScreenAutomation() {
+        backgroundCoordinator.stopAutomation()
+        automationJob?.cancel()
+        automationJob = null
+    }
+
     fun removeKeyAndClearAll() {
         modelManager.removeKeyAndClearAll {
             updateChatDraft("")
@@ -328,6 +379,57 @@ class JarvisViewModel(
     fun startForegroundVoiceService() = JarvisVoiceForegroundService.startService(appContext)
     fun stopForegroundVoiceService() = JarvisVoiceForegroundService.stopService(appContext)
 
+    // Dedicated Chat-input Mic controls (isolated from Voice-mode Orb)
+    fun startChatMic() {
+        val p = userPrefs.value
+        chatInputVoiceHelper.startListening(
+            language = p.language,
+            phoneticBanglaEnabled = p.phoneticBanglaModeEnabled,
+            autoVoiceSpeechEnabled = p.autoVoiceSpeechEnabled
+        )
+    }
+
+    fun stopChatMic() = chatInputVoiceHelper.stopListening()
+
+    fun toggleChatMic() {
+        if (chatMicState.value.isListening) stopChatMic() else startChatMic()
+    }
+
+    fun clearChatMicError() = chatInputVoiceHelper.clearError()
+
+    fun openBatteryOptimizationExemption() {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${appContext.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { appContext.startActivity(intent) }
+            .onFailure { runCatching { appContext.startActivity(fallback) } }
+    }
+
+    fun openExactPermissionSettings(permissionId: String) {
+        val intent = when (permissionId) {
+            "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${appContext.packageName}"))
+            "write_settings" -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${appContext.packageName}"))
+            "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            "notification_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            "dnd_policy" -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+            "post_notifications" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, appContext.packageName)
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${appContext.packageName}"))
+            }
+            "battery_optimization" -> {
+                openBatteryOptimizationExemption()
+                return
+            }
+            else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${appContext.packageName}"))
+        }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        runCatching { appContext.startActivity(intent) }
+    }
+
     fun toggleFloatingOverlay() {
         if (overlayState.value.isRunning) {
             JarvisFloatingOverlayService.stopOverlay(appContext)
@@ -401,17 +503,16 @@ class JarvisViewModel(
                 }
                 val action = localMatch.action
                 if (localMatch.isAllowed && action != null) {
-                    val mustConfirm = action.requiresConfirmation &&
-                        (userPrefs.value.confirmSensitiveActions ||
-                            action.actionId == AllowlistedActionId.CALL_CONTACT ||
-                            action.actionId == AllowlistedActionId.SEND_SMS)
+                    val category = resolveSensitiveCategory(action)
+                    val mustConfirm = action.requiresConfirmation && shouldConfirmCategory(category)
                     if (mustConfirm) {
                         _deviceState.value = _deviceState.value.copy(
                             pendingConfirmation = PendingConfirmation(
                                 action = action,
                                 source = source,
-                                promptTitle = "Confirm Action",
-                                promptDetail = action.confirmationReason ?: action.summary
+                                promptTitle = "Confirm ${category.label}",
+                                promptDetail = action.confirmationReason ?: action.summary,
+                                category = category
                             )
                         )
                         speakIfEnabled(localMatch.spokenReply)
@@ -421,9 +522,66 @@ class JarvisViewModel(
                     }
                     return@launch
                 }
+
+                if (looksLikeOnScreenAutomationRequest(text)) {
+                    automationJob?.cancel()
+                    automationJob = viewModelScope.launch {
+                        val report = backgroundCoordinator.executePromptWithVisionContext(
+                            rawCommand = text,
+                            language = userPrefs.value.language,
+                            includeScreenContext = true,
+                            postNotification = !appInForeground,
+                            persistSessionId = chatController.state.value.activeSessionId,
+                            isAppForeground = appInForeground
+                        )
+                        if (report.needsAccessibilitySetup) {
+                            _needsAccessibilitySetupBanner.value = true
+                        }
+                        if (report.spokenReply.isNotBlank()) {
+                            speakIfEnabled(report.spokenReply)
+                        }
+                    }
+                    return@launch
+                }
             }
             chatController.sendMessage(text, imageBitmap, attachmentLabel, attachmentTextContext)
         }
+    }
+
+    private fun resolveSensitiveCategory(action: StructuredAction): SensitiveConfirmationCategory {
+        return when (action.actionId) {
+            AllowlistedActionId.CALL_CONTACT -> SensitiveConfirmationCategory.CALLS
+            AllowlistedActionId.PREPARE_SMS,
+            AllowlistedActionId.SEND_SMS -> SensitiveConfirmationCategory.MESSAGES
+            AllowlistedActionId.SHARE_TEXT -> SensitiveConfirmationCategory.SHARE_PERSONAL
+            AllowlistedActionId.OPEN_APP_SETTINGS,
+            AllowlistedActionId.SET_DND -> SensitiveConfirmationCategory.PERMISSIONS
+            else -> SensitiveConfirmationCategory.GENERAL
+        }
+    }
+
+    private fun shouldConfirmCategory(category: SensitiveConfirmationCategory): Boolean {
+        val prefs = userPrefs.value
+        return when (category) {
+            SensitiveConfirmationCategory.MESSAGES -> prefs.confirmMessagesActions
+            SensitiveConfirmationCategory.CALLS -> prefs.confirmCallActions
+            SensitiveConfirmationCategory.PURCHASES -> prefs.confirmPurchaseActions
+            SensitiveConfirmationCategory.DELETIONS -> prefs.confirmDeleteActions
+            SensitiveConfirmationCategory.PERMISSIONS -> prefs.confirmPermissionActions
+            SensitiveConfirmationCategory.SHARE_PERSONAL -> prefs.confirmPersonalShareActions
+            SensitiveConfirmationCategory.GENERAL -> prefs.confirmSensitiveActions
+        }
+    }
+
+    private fun looksLikeOnScreenAutomationRequest(text: String): Boolean {
+        val lower = text.lowercase()
+        val uiVerbs = listOf(
+            "scroll down", "scroll up", "click ", "tap ", "read screen",
+            "read my screen", "press send", "insert text", "go back", "recent apps"
+        )
+        val hasMultiStepChain = ("open " in lower && (" and " in lower || " then " in lower)) &&
+            ("search" in lower || "type" in lower || "write" in lower || "click" in lower || "send" in lower)
+        return uiVerbs.any { it in lower } || hasMultiStepChain
     }
 
     private fun parseQuickReminder(raw: String): Pair<Long, String>? {
@@ -468,6 +626,26 @@ class JarvisViewModel(
         viewModelScope.launch { prefsRepo.setAiNaturalVoice(enabled, persona) }
     fun setVoiceResponsesEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setVoiceResponsesEnabled(enabled) }
     fun setConfirmSensitiveActions(enabled: Boolean) = viewModelScope.launch { prefsRepo.setConfirmSensitiveActions(enabled) }
+    fun setAlwaysListenEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAlwaysListenEnabled(enabled)
+        if (enabled) {
+            JarvisVoiceForegroundService.startService(appContext)
+        } else {
+            JarvisVoiceForegroundService.stopService(appContext, keepPref = true)
+        }
+    }
+    fun setAutoVoiceSpeechEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAutoVoiceSpeechEnabled(enabled) }
+    fun setPhoneticBanglaModeEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setPhoneticBanglaModeEnabled(enabled) }
+    fun setActionConfirmationRules(
+        messages: Boolean? = null,
+        calls: Boolean? = null,
+        purchases: Boolean? = null,
+        deletions: Boolean? = null,
+        permissions: Boolean? = null,
+        personalShare: Boolean? = null
+    ) = viewModelScope.launch {
+        prefsRepo.setActionConfirmationRules(messages, calls, purchases, deletions, permissions, personalShare)
+    }
     fun setSaveChatHistory(enabled: Boolean) = viewModelScope.launch { prefsRepo.setPrivacyAndBackground(saveHistory = enabled) }
     fun setStrictPrivacyMode(enabled: Boolean) = viewModelScope.launch { prefsRepo.setPrivacyAndBackground(strictMode = enabled) }
     fun clearActionLogs() = viewModelScope.launch(Dispatchers.IO) { actionLogRepo.clear() }
@@ -593,8 +771,23 @@ class JarvisViewModel(
 
     private suspend fun recordOutcome(commandText: String, source: CommandSource, outcome: ExecutionOutcome) {
         _deviceState.value = _deviceState.value.copy(lastOutcome = outcome)
+        if (outcome.verificationStatus == VerificationStatus.NEEDS_PERMISSION ||
+            outcome.verificationStatus == VerificationStatus.RESTRICTED_BY_OS
+        ) {
+            if (outcome.fallbackSettingsAction == Settings.ACTION_ACCESSIBILITY_SETTINGS) {
+                _needsAccessibilitySetupBanner.value = true
+            }
+        }
         refreshSystemSnapshot()
         speakIfEnabled(outcome.spokenResponse)
+        val timestampLabel = java.text.SimpleDateFormat("MMM d, yyyy h:mm a", java.util.Locale.getDefault())
+            .format(java.util.Date())
+        chatController.appendActionHistoryMessage(
+            title = "${outcome.title} ($timestampLabel)",
+            detail = outcome.detail,
+            isError = outcome.verificationStatus == VerificationStatus.FAILED ||
+                outcome.verificationStatus == VerificationStatus.BLOCKED
+        )
         withContext(Dispatchers.IO) {
             actionLogRepo.record(
                 ActionLogEntity(
@@ -621,6 +814,7 @@ class JarvisViewModel(
         super.onCleared()
         telemetryProvider.unregister()
         femaleVoiceManager.release()
+        chatInputVoiceHelper.release()
     }
 
     companion object {

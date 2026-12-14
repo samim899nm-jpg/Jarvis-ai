@@ -125,6 +125,27 @@ class SecureCredentialStore(
         prefs.edit().remove(KEY_ENCRYPTED_BLOB).apply()
     }
 
+    /**
+     * Sticky per-install flag for first-run permission onboarding.
+     * Intentionally NOT cleared by clearAll() / Remove Key or later permission revocations.
+     */
+    fun isPermissionOnboardingCompleted(): Boolean =
+        prefs.getBoolean(KEY_PERMISSION_ONBOARDING_DONE, false)
+
+    fun setPermissionOnboardingCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_PERMISSION_ONBOARDING_DONE, completed).apply()
+    }
+
+    /**
+     * Tracks user-chosen media/document access acknowledgement on onboarding & permissions screen.
+     */
+    fun isFileAccessAcknowledged(): Boolean =
+        prefs.getBoolean(KEY_FILE_ACCESS_ACKNOWLEDGED, false)
+
+    fun setFileAccessAcknowledged(acknowledged: Boolean) {
+        prefs.edit().putBoolean(KEY_FILE_ACCESS_ACKNOWLEDGED, acknowledged).apply()
+    }
+
     fun encryptString(plain: String): String {
         val key = keyProvider.getOrCreateSecretKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -199,12 +220,14 @@ class SecureCredentialStore(
 
     companion object {
         private const val KEY_ENCRYPTED_BLOB = "encrypted_credentials_v1"
+        private const val KEY_PERMISSION_ONBOARDING_DONE = "permission_onboarding_completed_v1"
+        private const val KEY_FILE_ACCESS_ACKNOWLEDGED = "file_access_acknowledged_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
         fun maskSecret(raw: String): String {
             val clean = raw.trim()
-            if (clean.length <= 10) return "****"
-            return "${clean.take(6)}...${clean.takeLast(4)}"
+            if (clean.length <= 8) return "****"
+            return "${clean.take(4)}...${clean.takeLast(4)}"
         }
     }
 }

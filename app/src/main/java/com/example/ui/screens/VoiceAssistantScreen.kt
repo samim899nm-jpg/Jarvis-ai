@@ -31,9 +31,11 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -42,6 +44,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -98,7 +101,9 @@ fun VoiceAssistantScreen(
     onInstallTtsData: () -> Unit,
     onEndSession: () -> Unit,
     hasConfiguredApiKey: Boolean = true,
-    onOpenModelManager: () -> Unit = {}
+    onOpenModelManager: () -> Unit = {},
+    onToggleAutoSpeech: (Boolean) -> Unit = {},
+    onTogglePhoneticMode: (Boolean) -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val context = LocalContext.current
@@ -179,6 +184,32 @@ fun VoiceAssistantScreen(
                         Icon(Icons.Rounded.Tune, contentDescription = "Voice Settings", tint = palette.textPrimary)
                     }
                 }
+            }
+
+            // Synced Auto Speech & Phonetic (BN) pills (shared with Chat screen)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = prefs.autoVoiceSpeechEnabled,
+                    onClick = { onToggleAutoSpeech(!prefs.autoVoiceSpeechEnabled) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("Auto Speech") },
+                    modifier = Modifier.testTag("voice_auto_speech_toggle")
+                )
+                FilterChip(
+                    selected = prefs.phoneticBanglaModeEnabled,
+                    onClick = { onTogglePhoneticMode(!prefs.phoneticBanglaModeEnabled) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("Phonetic (BN)") },
+                    modifier = Modifier.testTag("voice_phonetic_toggle")
+                )
             }
 
             if (!hasConfiguredApiKey) {

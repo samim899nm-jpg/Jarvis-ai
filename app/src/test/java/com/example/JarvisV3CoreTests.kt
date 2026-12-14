@@ -97,8 +97,8 @@ class JarvisV3CoreTests {
         assertFalse(AiProviderType.isLikelyGeminiApiKey("short"))
         assertFalse(AiProviderType.isLikelyGeminiApiKey("AIza invalid spaces"))
 
-        assertEquals("AIzaSy...WXYZ", DirectGeminiRestClient.maskApiKey("AIzaSy1234567890ABCDEFWXYZ"))
-        assertEquals("AQ.Ab8...eymA", SecureCredentialStore.maskSecret("AQ.Ab8SomeMiddleCharactersHereeymA"))
+        assertEquals("AIza...WXYZ", DirectGeminiRestClient.maskApiKey("AIzaSy1234567890ABCDEFWXYZ"))
+        assertEquals("AQ.A...eymA", SecureCredentialStore.maskSecret("AQ.Ab8SomeMiddleCharactersHereeymA"))
         assertEquals("****", DirectGeminiRestClient.maskApiKey("short"))
 
         val oversizedHistory = (1..30).map { idx ->
