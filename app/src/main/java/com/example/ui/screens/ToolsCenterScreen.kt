@@ -52,7 +52,8 @@ fun ToolsCenterScreen(
     onOpenWebWorkspace: () -> Unit,
     onOpenDeviceAssistant: () -> Unit,
     onToggleFloatingOrb: () -> Unit,
-    isFloatingActive: Boolean
+    isFloatingActive: Boolean,
+    floatingStatus: String = ""
 ) {
     val palette = LocalJarvisPalette.current
     var search by remember { mutableStateOf("") }
@@ -164,12 +165,13 @@ fun ToolsCenterScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isFloatingActive) "Floating Orb Active Over Apps" else "Launch Floating AI Orb",
+                                text = if (isFloatingActive) "Glowing Orb Active Over Apps" else "Launch Floating Glowing Orb",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = palette.textPrimary
                             )
                             Text(
-                                text = "Use voice, screen reading, and code fixes inside any app",
+                                text = floatingStatus.takeIf { it.isNotBlank() && it != "Overlay inactive" }
+                                    ?: "Use voice, screen reading, and code fixes inside any app",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary
                             )

@@ -368,7 +368,9 @@ class SettingsAndCommsController(
 
     fun openSystemSettingsAction(settingsAction: String): ExecutionOutcome {
         val intent = Intent(settingsAction).apply {
-            if (settingsAction == Settings.ACTION_MANAGE_WRITE_SETTINGS) {
+            if (settingsAction == Settings.ACTION_MANAGE_WRITE_SETTINGS ||
+                settingsAction == Settings.ACTION_MANAGE_OVERLAY_PERMISSION
+            ) {
                 data = Uri.parse("package:${context.packageName}")
             }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

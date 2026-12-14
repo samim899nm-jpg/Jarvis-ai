@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -88,7 +89,8 @@ fun HomeScreen(
     onOpenModelManager: () -> Unit,
     onToggleFloatingOrb: () -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenHistory: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val greeting = remember {
@@ -144,6 +146,12 @@ fun HomeScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = onOpenHistory,
+                            modifier = Modifier.testTag("home_history_button")
+                        ) {
+                            Icon(Icons.Rounded.History, contentDescription = "History", tint = palette.textPrimary)
+                        }
                         IconButton(
                             onClick = onOpenSearch,
                             modifier = Modifier.testTag("home_search_button")
@@ -336,8 +344,16 @@ fun HomeScreen(
                 V3SectionHeader(
                     title = "Recent Conversations",
                     trailing = {
-                        TextButton(onClick = onNewChat) {
-                            Text("New", color = palette.accent)
+                        Row {
+                            TextButton(
+                                onClick = onOpenHistory,
+                                modifier = Modifier.testTag("home_all_history_button")
+                            ) {
+                                Text("History", color = palette.textSecondary)
+                            }
+                            TextButton(onClick = onNewChat) {
+                                Text("New", color = palette.accent)
+                            }
                         }
                     }
                 )

@@ -1,6 +1,7 @@
 package com.example.services
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -25,9 +27,13 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -44,6 +50,7 @@ import com.example.data.local.UserPreferencesRepository
 import com.example.model.AssistantLanguage
 import com.example.voice.VoiceCatalogAdvisor
 import com.example.voice.VoiceOptionItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +62,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.hypot
 
 data class FloatingOverlayState(
     val isRunning: Boolean = false,
@@ -62,23 +70,35 @@ data class FloatingOverlayState(
     val lastStatus: String = "Overlay inactive"
 )
 
+private enum class OrbVisualMode {
+    IDLE,
+    LISTENING,
+    WORKING,
+    ERROR
+}
+
 /**
- * Floating JARVIS AI V3.0 Overlay Orb & Assistant Card (SYSTEM_ALERT_WINDOW).
- * Uses sleek Graphite + Emerald V3.0 styling, persists dragged (x, y) coordinates via
- * UserPreferencesRepository (BUG-08), and configures TextToSpeech with the user's
- * saved female voice and language preferences.
+ * Floating JARVIS AI V3.0 Glowing Orb & Assistant Card (SYSTEM_ALERT_WINDOW).
+ * Uses animated Emerald/Cyan glow halo, safe Android 14+ foreground-service fallback,
+ * clamped screen coordinates so neither the orb nor the expanded panel ever clips off-screen,
+ * and persistent (x, y) coordinates via UserPreferencesRepository.
  */
 class JarvisFloatingOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
     private var rootContainer: LinearLayout? = null
-    private var orbView: TextView? = null
+    private var orbContainer: FrameLayout? = null
+    private var glowHaloView: View? = null
+    private var orbRingView: View? = null
+    private var orbCoreView: TextView? = null
+    private var glowAnimator: ValueAnimator? = null
     private var panelView: LinearLayout? = null
     private var statusTextView: TextView? = null
     private var commandInput: EditText? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var isListeningVoice = false
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -92,6 +112,10 @@ class JarvisFloatingOverlayService : Service() {
     private var lastCommandText: String = ""
     private var retryOverlayBtn: TextView? = null
     private var stopCommandBtn: TextView? = null
+    private var accSetupBtn: Button? = null
+
+    private var collapsedX: Int = 24
+    private var collapsedY: Int = 220
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -117,19 +141,34 @@ class JarvisFloatingOverlayService : Service() {
                 }
                 if (!hasRestoredOverlayPos) {
                     hasRestoredOverlayPos = true
-                    applySavedOverlayPosition(prefs.overlayX, prefs.overlayY)
+                    collapsedX = prefs.overlayX
+                    collapsedY = prefs.overlayY
+                    if (panelView?.visibility != View.VISIBLE) {
+                        applyClampedOrbPosition(collapsedX, collapsedY)
+                    }
                 }
             }
         }
     }
 
-    private fun applySavedOverlayPosition(savedX: Int, savedY: Int) {
+    private fun applyClampedOrbPosition(targetX: Int, targetY: Int) {
         val wm = windowManager ?: return
         val container = rootContainer ?: return
         val params = layoutParams ?: return
-        params.x = savedX
-        params.y = savedY
+        val (clampedX, clampedY) = clampToScreen(targetX, targetY, dp(76), dp(76))
+        collapsedX = clampedX
+        collapsedY = clampedY
+        params.x = clampedX
+        params.y = clampedY
         runCatching { wm.updateViewLayout(container, params) }
+    }
+
+    private fun clampToScreen(rawX: Int, rawY: Int, viewWidth: Int, viewHeight: Int): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        val minY = dp(28)
+        val maxX = (dm.widthPixels - viewWidth).coerceAtLeast(0)
+        val maxY = (dm.heightPixels - viewHeight - dp(24)).coerceAtLeast(minY)
+        return rawX.coerceIn(0, maxX) to rawY.coerceIn(minY, maxY)
     }
 
     private fun applySavedFemaleTts(prefs: JarvisUserPreferences) {
@@ -177,50 +216,98 @@ class JarvisFloatingOverlayService : Service() {
             return START_NOT_STICKY
         }
 
-        val hasMic = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        val fgsTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            if (hasMic) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            0
-        }
-        runCatching {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                buildNotification("Tap Floating Orb anywhere on screen"),
-                fgsTypes
+        val notification = buildNotification("Tap the glowing Jarvis Orb anywhere on screen")
+        if (!tryStartForegroundCompat(notification)) {
+            _overlayState.value = FloatingOverlayState(
+                isRunning = false,
+                isExpanded = false,
+                lastStatus = "System blocked floating service startup. Please try toggling again."
             )
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         if (!Settings.canDrawOverlays(this)) {
-            updateOverlayStatus("Grant 'Display over other apps' in Android Settings to show the floating orb.")
+            _overlayState.value = FloatingOverlayState(
+                isRunning = false,
+                isExpanded = false,
+                lastStatus = "Grant 'Display over other apps' in Android Settings to show the floating orb."
+            )
             stopSelfCleanly()
             return START_NOT_STICKY
         }
 
         if (rootContainer == null) {
-            attachFloatingHud()
+            val attached = attachFloatingHud()
+            if (!attached) {
+                stopSelfCleanly()
+                return START_NOT_STICKY
+            }
         }
+        setOrbVisualMode(OrbVisualMode.IDLE)
         _overlayState.value = FloatingOverlayState(
             isRunning = true,
-            isExpanded = false,
-            lastStatus = "Floating JARVIS AI Orb active over all apps"
+            isExpanded = panelView?.visibility == View.VISIBLE,
+            lastStatus = "Glowing JARVIS Orb active over all apps"
         )
         return START_STICKY
     }
 
-    private fun attachFloatingHud() {
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        val wm = windowManager ?: return
+    private fun tryStartForegroundCompat(notification: Notification): Boolean {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val primaryTypes = if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            val primaryOk = runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, primaryTypes)
+                true
+            }.getOrDefault(false)
+            if (primaryOk) return true
+
+            // Android 14+ throws SecurityException for MICROPHONE FGS when launched without mic eligibility;
+            // immediately retry with SPECIAL_USE so the floating orb foreground service never crashes.
+            return runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+                true
+            }.getOrDefault(false)
+        }
+
+        val legacyType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            0
+        }
+        val legacyOk = runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, legacyType)
+            true
+        }.getOrDefault(false)
+        if (legacyOk) return true
+
+        return runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, 0)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun attachFloatingHud(): Boolean {
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
+        val wm = windowManager ?: return false
+
+        val (startX, startY) = clampToScreen(latestPrefs.overlayX, latestPrefs.overlayY, dp(76), dp(76))
+        collapsedX = startX
+        collapsedY = startY
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -235,71 +322,111 @@ class JarvisFloatingOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = latestPrefs.overlayX
-            y = latestPrefs.overlayY
+            x = startX
+            y = startY
         }
         layoutParams = params
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
 
-        // V3.0 Sleek Circular Emerald & Graphite Orb
-        val orb = TextView(this).apply {
+        // V3.0 Glowing Animated Emerald + Cyan Halo Orb
+        val orbSizePx = dp(76)
+        val orbFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(orbSizePx, orbSizePx)
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        val halo = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(orbSizePx, orbSizePx, Gravity.CENTER)
+        }
+        val ring = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(60), dp(60), Gravity.CENTER)
+        }
+        val core = TextView(this).apply {
             text = "J"
             textSize = 19f
-            setTextColor(Color.parseColor("#34D399"))
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#6EE7B7"))
             gravity = Gravity.CENTER
-            width = dp(56)
-            height = dp(56)
+            layoutParams = FrameLayout.LayoutParams(dp(50), dp(50), Gravity.CENTER)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    Color.parseColor("#F0111417"),
-                    Color.parseColor("#F0060708")
+                    Color.parseColor("#F50E241E"),
+                    Color.parseColor("#F5070B0E")
                 )
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(2), Color.parseColor("#10B981"))
+                setStroke(dp(2), Color.parseColor("#34D399"))
             }
             elevation = dp(10).toFloat()
         }
 
+        orbFrame.addView(halo)
+        orbFrame.addView(ring)
+        orbFrame.addView(core)
+
+        glowHaloView = halo
+        orbRingView = ring
+        orbCoreView = core
+        orbContainer = orbFrame
+
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.coerceAtLeast(8)
         var initX = 0
         var initY = 0
         var touchX = 0f
         var touchY = 0f
         var moved = false
 
-        orb.setOnTouchListener { _, event ->
-            when (event.action) {
+        orbFrame.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initX = params.x
                     initY = params.y
                     touchX = event.rawX
                     touchY = event.rawY
                     moved = false
+                    orbFrame.animate().scaleX(0.93f).scaleY(0.93f).setDuration(90L).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - touchX).toInt()
                     val dy = (event.rawY - touchY).toInt()
-                    if (kotlin.math.abs(dx) > 10 || kotlin.math.abs(dy) > 10) moved = true
-                    params.x = initX + dx
-                    params.y = initY + dy
-                    runCatching { wm.updateViewLayout(container, params) }
+                    if (hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                        moved = true
+                    }
+                    if (moved) {
+                        val (cx, cy) = clampToScreen(initX + dx, initY + dy, orbSizePx, orbSizePx)
+                        params.x = cx
+                        params.y = cy
+                        collapsedX = cx
+                        collapsedY = cy
+                        runCatching { wm.updateViewLayout(container, params) }
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    orbFrame.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
                     if (!moved) {
                         togglePanelExpanded()
                     } else {
                         val finalX = params.x
                         val finalY = params.y
+                        collapsedX = finalX
+                        collapsedY = finalY
                         serviceScope.launch {
                             prefsRepo.saveOverlayPosition(finalX, finalY)
                         }
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    orbFrame.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
                     true
                 }
                 else -> false
@@ -310,26 +437,106 @@ class JarvisFloatingOverlayService : Service() {
         val panel = buildExpandedPanel()
         panel.visibility = View.GONE
 
-        container.addView(orb)
+        container.addView(orbFrame)
         container.addView(panel)
         rootContainer = container
-        orbView = orb
         panelView = panel
 
-        runCatching { wm.addView(container, params) }
+        val added = runCatching {
+            wm.addView(container, params)
+            true
+        }.getOrElse { e ->
+            rootContainer = null
+            orbContainer = null
+            panelView = null
+            _overlayState.value = FloatingOverlayState(
+                isRunning = false,
+                isExpanded = false,
+                lastStatus = "Overlay blocked: ${e.localizedMessage ?: "Re-grant Display over other apps"}"
+            )
+            false
+        }
+        if (added) {
+            setOrbVisualMode(OrbVisualMode.IDLE)
+        }
+        return added
+    }
+
+    private fun setOrbVisualMode(mode: OrbVisualMode) {
+        val halo = glowHaloView ?: return
+        val ring = orbRingView ?: return
+        val core = orbCoreView ?: return
+
+        val (coreHex, midHex, edgeHex, textHex) = when (mode) {
+            OrbVisualMode.IDLE -> listOf("#CC10B981", "#5534D399", "#0010B981", "#6EE7B7")
+            OrbVisualMode.LISTENING -> listOf("#E622D3EE", "#7738BDF8", "#0022D3EE", "#67E8F9")
+            OrbVisualMode.WORKING -> listOf("#DD818CF8", "#6622D3EE", "#00818CF8", "#A5B4FC")
+            OrbVisualMode.ERROR -> listOf("#DDF59E0B", "#66EF4444", "#00F59E0B", "#FCD34D")
+        }
+
+        halo.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            gradientType = GradientDrawable.RADIAL_GRADIENT
+            gradientRadius = dp(38).toFloat()
+            colors = intArrayOf(
+                Color.parseColor(coreHex),
+                Color.parseColor(midHex),
+                Color.parseColor(edgeHex)
+            )
+        }
+        ring.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(2), Color.parseColor(textHex))
+        }
+        core.setTextColor(Color.parseColor(textHex))
+
+        glowAnimator?.cancel()
+        glowAnimator = null
+
+        val animatorScale = runCatching {
+            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+        if (animatorScale == 0f) {
+            halo.scaleX = 1f
+            halo.scaleY = 1f
+            halo.alpha = 0.85f
+            return
+        }
+
+        val durationMs = when (mode) {
+            OrbVisualMode.LISTENING, OrbVisualMode.WORKING -> 720L
+            OrbVisualMode.ERROR -> 1100L
+            OrbVisualMode.IDLE -> 1650L
+        }
+        glowAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                val scale = 0.88f + 0.16f * t
+                halo.scaleX = scale
+                halo.scaleY = scale
+                halo.alpha = 0.52f + 0.48f * t
+                ring.alpha = 0.65f + 0.35f * t
+            }
+            start()
+        }
     }
 
     private fun buildExpandedPanel(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            layoutParams = LinearLayout.LayoutParams(dp(308), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(312), LinearLayout.LayoutParams.WRAP_CONTENT)
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
                 setColor(Color.parseColor("#F50D1013"))
-                setStroke(dp(1), Color.parseColor("#232A31"))
+                setStroke(dp(1), Color.parseColor("#10B981"))
             }
-            elevation = dp(12).toFloat()
+            elevation = dp(14).toFloat()
         }
 
         val headerRow = LinearLayout(this).apply {
@@ -337,8 +544,9 @@ class JarvisFloatingOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "JARVIS Assistant"
+            text = "JARVIS Orb"
             textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F3F6F8"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -348,6 +556,7 @@ class JarvisFloatingOverlayService : Service() {
             activeCommandJob?.cancel()
             activeCommandJob = null
             stopCommandBtn?.visibility = View.GONE
+            setOrbVisualMode(OrbVisualMode.IDLE)
             updateOverlayStatus("Stopped.")
         }.apply { visibility = View.GONE }
         stopCommandBtn = stopCmd
@@ -372,16 +581,46 @@ class JarvisFloatingOverlayService : Service() {
         val statusTv = TextView(this).apply {
             val accReady = JarvisAccessibilityService.isEnabled(this@JarvisFloatingOverlayService)
             text = if (accReady) {
-                "Screen assistant ready. Speak, inspect visible content, or ask to fix code errors."
+                "Glowing Orb ready. Speak, open apps, inspect screen content, or fix code."
             } else {
-                "Accessibility Helper is off — enable it in Device Hub to inspect screen text across apps."
+                "Orb ready for voice, chat & app launch. Enable Accessibility Helper if you want screen reading."
             }
             textSize = 12.5f
-            setTextColor(Color.parseColor("#9CA8B4"))
+            setTextColor(Color.parseColor("#B6C2CD"))
         }
         statusTextView = statusTv
         statusScroll.addView(statusTv)
         panel.addView(statusScroll)
+
+        // Optional Accessibility 1-tap button (shown only when Accessibility Helper is OFF)
+        val enableAccBtn = Button(this).apply {
+            text = "Enable Accessibility Screen Read"
+            textSize = 11.5f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#FBBF24"))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#241C0E"))
+                setStroke(1, Color.parseColor("#785519"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(36)
+            ).apply { topMargin = dp(8) }
+            visibility = if (JarvisAccessibilityService.isEnabled(this@JarvisFloatingOverlayService)) View.GONE else View.VISIBLE
+            setOnClickListener {
+                togglePanelExpanded()
+                runCatching {
+                    startActivity(
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
+            }
+        }
+        accSetupBtn = enableAccBtn
+        panel.addView(enableAccBtn)
 
         // Quick Action Row 1: Voice + Fix Code
         val actionsRow1 = LinearLayout(this).apply {
@@ -412,11 +651,13 @@ class JarvisFloatingOverlayService : Service() {
         }
         val openMainBtn = makeActionBtn("Open App", "#191E23", Color.parseColor("#F3F6F8")) {
             togglePanelExpanded()
-            startActivity(
-                Intent(this, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                }
-            )
+            runCatching {
+                startActivity(
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                )
+            }
         }
         actionsRow2.addView(explainBtn)
         actionsRow2.addView(openMainBtn)
@@ -449,6 +690,7 @@ class JarvisFloatingOverlayService : Service() {
             val txt = et.text?.toString()?.trim().orEmpty()
             if (txt.isNotBlank()) {
                 et.setText("")
+                hideOverlayKeyboard()
                 runBackgroundCommand(txt)
             }
         }
@@ -459,22 +701,43 @@ class JarvisFloatingOverlayService : Service() {
         return panel
     }
 
+    private fun hideOverlayKeyboard() {
+        val et = commandInput ?: return
+        runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(et.windowToken, 0)
+        }
+    }
+
     private fun togglePanelExpanded() {
         val wm = windowManager ?: return
         val container = rootContainer ?: return
         val params = layoutParams ?: return
         val panel = panelView ?: return
-        val orb = orbView ?: return
+        val orb = orbContainer ?: return
 
         val willExpand = panel.visibility != View.VISIBLE
         if (willExpand) {
+            collapsedX = params.x
+            collapsedY = params.y
+            accSetupBtn?.visibility =
+                if (JarvisAccessibilityService.isEnabled(this)) View.GONE else View.VISIBLE
+
             panel.visibility = View.VISIBLE
             orb.visibility = View.GONE
             params.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            val (expX, expY) = clampToScreen(collapsedX, collapsedY, dp(320), dp(340))
+            params.x = expX
+            params.y = expY
         } else {
+            hideOverlayKeyboard()
             panel.visibility = View.GONE
             orb.visibility = View.VISIBLE
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            val (orbX, orbY) = clampToScreen(collapsedX, collapsedY, dp(76), dp(76))
+            params.x = orbX
+            params.y = orbY
         }
         runCatching { wm.updateViewLayout(container, params) }
         _overlayState.value = _overlayState.value.copy(isExpanded = willExpand)
@@ -486,45 +749,70 @@ class JarvisFloatingOverlayService : Service() {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
-            updateOverlayStatus("Microphone permission required. Grant it inside JARVIS.")
+            setOrbVisualMode(OrbVisualMode.ERROR)
+            updateOverlayStatus("Microphone permission required. Tap 'Open App' to allow Microphone access.")
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            updateOverlayStatus("Speech recognition service unavailable on this device.")
+            setOrbVisualMode(OrbVisualMode.ERROR)
+            updateOverlayStatus("Speech recognition service unavailable on this device. Type your message below.")
             return
         }
 
         speechRecognizer?.destroy()
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    updateOverlayStatus("Listening...")
-                }
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {
-                    updateOverlayStatus("Thinking...")
-                }
-                override fun onError(error: Int) {
-                    updateOverlayStatus("Mic error ($error). Try speaking again or type below.")
-                }
-                override fun onResults(results: Bundle?) {
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (text.isNotBlank()) {
-                        runBackgroundCommand(text)
-                    } else {
-                        updateOverlayStatus("Didn't catch that. Try again.")
+        speechRecognizer = runCatching {
+            SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        isListeningVoice = true
+                        setOrbVisualMode(OrbVisualMode.LISTENING)
+                        updateOverlayStatus("Listening...")
                     }
-                }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!partial.isNullOrBlank()) {
-                        updateOverlayStatus("Hearing: \"$partial\"")
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        isListeningVoice = false
+                        setOrbVisualMode(OrbVisualMode.WORKING)
+                        updateOverlayStatus("Thinking...")
                     }
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
+                    override fun onError(error: Int) {
+                        isListeningVoice = false
+                        setOrbVisualMode(OrbVisualMode.IDLE)
+                        val reason = when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                                "Didn't hear speech clearly. Tap Voice or type below."
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                                "Network unavailable for speech recognition. Check internet or type below."
+                            else -> "Mic unavailable right now. Try Voice again or type below."
+                        }
+                        updateOverlayStatus(reason)
+                    }
+                    override fun onResults(results: Bundle?) {
+                        isListeningVoice = false
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        if (text.isNotBlank()) {
+                            runBackgroundCommand(text)
+                        } else {
+                            setOrbVisualMode(OrbVisualMode.IDLE)
+                            updateOverlayStatus("Didn't catch that. Try again.")
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        if (!partial.isNullOrBlank()) {
+                            updateOverlayStatus("Hearing: \"$partial\"")
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+        }.getOrNull()
+
+        if (speechRecognizer == null) {
+            setOrbVisualMode(OrbVisualMode.ERROR)
+            updateOverlayStatus("Could not initialize SpeechRecognizer. Type your prompt below.")
+            return
         }
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -536,6 +824,11 @@ class JarvisFloatingOverlayService : Service() {
             }
         }
         runCatching { speechRecognizer?.startListening(intent) }
+            .onFailure {
+                isListeningVoice = false
+                setOrbVisualMode(OrbVisualMode.ERROR)
+                updateOverlayStatus("Could not start microphone in background. Type below or tap Voice in app.")
+            }
     }
 
     private fun runBackgroundCommand(command: String) {
@@ -543,36 +836,53 @@ class JarvisFloatingOverlayService : Service() {
         activeCommandJob?.cancel()
         retryOverlayBtn?.visibility = View.GONE
         stopCommandBtn?.visibility = View.VISIBLE
+        setOrbVisualMode(OrbVisualMode.WORKING)
         updateOverlayStatus("Working: \"$command\"...")
-        val wasExpanded = panelView?.visibility == View.VISIBLE
-        if (wasExpanded) {
-            panelView?.visibility = View.INVISIBLE
-        }
 
         activeCommandJob = serviceScope.launch {
-            val activeSessionId = runCatching {
-                db.conversationDao().observeSessions().firstOrNull()?.firstOrNull()?.id
-            }.getOrNull() ?: System.currentTimeMillis()
-            val report = coordinator.executePromptWithVisionContext(
-                rawCommand = command,
-                language = latestPrefs.language,
-                includeScreenContext = true,
-                postNotification = true,
-                persistSessionId = activeSessionId,
-                isAppForeground = false
-            )
-            stopCommandBtn?.visibility = View.GONE
-            retryOverlayBtn?.visibility = if (report.isError) View.VISIBLE else View.GONE
-            if (wasExpanded) {
-                panelView?.visibility = View.VISIBLE
-            }
-            updateOverlayStatus("${report.title}\n${report.detail}")
-            if (ttsReady && latestPrefs.voiceResponsesEnabled && report.spokenReply.isNotBlank()) {
-                val cleanSpeech = SpeechCleaner.forSpeech(report.spokenReply).take(500)
-                val params = Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, latestPrefs.voiceVolume)
+            try {
+                val activeSessionId = runCatching {
+                    db.conversationDao().observeSessions().firstOrNull()?.firstOrNull()?.id
+                }.getOrNull() ?: System.currentTimeMillis()
+
+                val report = coordinator.executePromptWithVisionContext(
+                    rawCommand = command,
+                    language = latestPrefs.language,
+                    includeScreenContext = true,
+                    postNotification = true,
+                    persistSessionId = activeSessionId,
+                    isAppForeground = false
+                )
+                retryOverlayBtn?.visibility = if (report.isError) View.VISIBLE else View.GONE
+                if (report.needsAccessibilitySetup) {
+                    accSetupBtn?.visibility = View.VISIBLE
                 }
-                tts?.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, params, "overlay_tts")
+                setOrbVisualMode(if (report.isError) OrbVisualMode.ERROR else OrbVisualMode.IDLE)
+                updateOverlayStatus("${report.title}\n${report.detail}")
+
+                if (ttsReady && latestPrefs.voiceResponsesEnabled && report.spokenReply.isNotBlank()) {
+                    val cleanSpeech = SpeechCleaner.forSpeech(report.spokenReply).take(500)
+                    val params = Bundle().apply {
+                        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, latestPrefs.voiceVolume)
+                    }
+                    runCatching {
+                        tts?.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, params, "overlay_tts")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                setOrbVisualMode(OrbVisualMode.ERROR)
+                retryOverlayBtn?.visibility = View.VISIBLE
+                updateOverlayStatus("Error: ${t.localizedMessage ?: "Request failed. Tap Retry."}")
+            } finally {
+                stopCommandBtn?.visibility = View.GONE
+                if (!isListeningVoice) {
+                    // Preserve ERROR color if just failed; otherwise return to IDLE glow
+                    if (retryOverlayBtn?.visibility != View.VISIBLE) {
+                        setOrbVisualMode(OrbVisualMode.IDLE)
+                    }
+                }
             }
         }
     }
@@ -583,22 +893,33 @@ class JarvisFloatingOverlayService : Service() {
     }
 
     private fun stopSelfCleanly() {
+        glowAnimator?.cancel()
+        glowAnimator = null
+        activeCommandJob?.cancel()
+        activeCommandJob = null
         runCatching {
             rootContainer?.let { windowManager?.removeView(it) }
         }
         rootContainer = null
+        orbContainer = null
+        panelView = null
         speechRecognizer?.destroy()
         speechRecognizer = null
         _overlayState.value = FloatingOverlayState(isRunning = false, isExpanded = false, lastStatus = "Overlay stopped")
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
     override fun onDestroy() {
+        glowAnimator?.cancel()
+        glowAnimator = null
+        activeCommandJob?.cancel()
         runCatching {
             rootContainer?.let { windowManager?.removeView(it) }
         }
         rootContainer = null
+        orbContainer = null
+        panelView = null
         speechRecognizer?.destroy()
         tts?.shutdown()
         serviceScope.cancel()
@@ -663,7 +984,7 @@ class JarvisFloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("JARVIS V3.0 Floating Assistant")
+            .setContentTitle("JARVIS V3.0 Glowing Orb")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -691,18 +1012,44 @@ class JarvisFloatingOverlayService : Service() {
         private val _overlayState = MutableStateFlow(FloatingOverlayState())
         val overlayState: StateFlow<FloatingOverlayState> = _overlayState.asStateFlow()
 
-        fun startOverlay(context: Context) {
+        fun markPermissionRequired() {
+            _overlayState.value = _overlayState.value.copy(
+                isRunning = false,
+                isExpanded = false,
+                lastStatus = "Allow 'Display over other apps' in Settings — Orb starts automatically when you return."
+            )
+        }
+
+        fun startOverlay(context: Context): Boolean {
+            if (!Settings.canDrawOverlays(context)) {
+                markPermissionRequired()
+                return false
+            }
             val intent = Intent(context, JarvisFloatingOverlayService::class.java).setAction(ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse { e ->
+                _overlayState.value = FloatingOverlayState(
+                    isRunning = false,
+                    isExpanded = false,
+                    lastStatus = "Unable to launch Floating Orb: ${e.localizedMessage ?: "Background launch restricted"}"
+                )
+                false
             }
         }
 
         fun stopOverlay(context: Context) {
-            val intent = Intent(context, JarvisFloatingOverlayService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            val stopIntent = Intent(context, JarvisFloatingOverlayService::class.java).setAction(ACTION_STOP)
+            runCatching { context.startService(stopIntent) }
+                .onFailure {
+                    runCatching { context.stopService(Intent(context, JarvisFloatingOverlayService::class.java)) }
+                }
+            _overlayState.value = FloatingOverlayState(
+                isRunning = false,
+                isExpanded = false,
+                lastStatus = "Overlay stopped"
+            )
         }
     }
 }

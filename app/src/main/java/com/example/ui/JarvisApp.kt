@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -99,15 +101,15 @@ private data class TopNavItem(
 )
 
 private val TOP_NAV_ITEMS = listOf(
+    TopNavItem(ROUTE_HOME, R.string.nav_home, Icons.Rounded.Home, "nav_home"),
     TopNavItem(ROUTE_CHAT, R.string.nav_chat, Icons.Rounded.ChatBubbleOutline, "nav_chat"),
-    TopNavItem(ROUTE_HISTORY, R.string.nav_history, Icons.Rounded.History, "nav_history"),
     TopNavItem(ROUTE_VOICE, R.string.nav_voice, Icons.Rounded.Mic, "nav_voice"),
     TopNavItem(ROUTE_TOOLS, R.string.nav_tools, Icons.Rounded.GridView, "nav_tools"),
     TopNavItem(ROUTE_SETTINGS, R.string.nav_settings, Icons.Rounded.Settings, "nav_settings")
 )
 
 private val TOP_LEVEL_ROUTES = setOf(
-    ROUTE_CHAT, ROUTE_HISTORY, ROUTE_VOICE, ROUTE_TOOLS, ROUTE_SETTINGS
+    ROUTE_HOME, ROUTE_CHAT, ROUTE_HISTORY, ROUTE_VOICE, ROUTE_TOOLS, ROUTE_SETTINGS
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -243,7 +245,14 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         contentDescription = stringResource(item.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(item.labelRes)) },
+                                label = {
+                                    Text(
+                                        text = stringResource(item.labelRes),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = palette.accent,
                                     selectedTextColor = palette.accent,
@@ -287,7 +296,14 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         contentDescription = stringResource(item.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(item.labelRes)) },
+                                label = {
+                                    Text(
+                                        text = stringResource(item.labelRes),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = palette.accent,
                                     selectedTextColor = palette.accent,
@@ -427,7 +443,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onOpenWebWorkspace = { navController.navigate(ROUTE_WEB) },
                                 onOpenDeviceAssistant = { navController.navigate(ROUTE_DEVICE) },
                                 onToggleFloatingOrb = { viewModel.toggleFloatingOverlay() },
-                                isFloatingActive = overlayState.isRunning
+                                isFloatingActive = overlayState.isRunning,
+                                floatingStatus = overlayState.lastStatus
                             )
                         }
 
@@ -508,7 +525,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onOpenModelManager = { navController.navigate(ROUTE_MODELS) },
                                 onToggleFloatingOrb = { viewModel.toggleFloatingOverlay() },
                                 onOpenSearch = { showGlobalSearch = true },
-                                onOpenSettings = { navigateTopLevel(ROUTE_SETTINGS) }
+                                onOpenSettings = { navigateTopLevel(ROUTE_SETTINGS) },
+                                onOpenHistory = { navigateTopLevel(ROUTE_HISTORY) }
                             )
                         }
 

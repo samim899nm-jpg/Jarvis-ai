@@ -102,6 +102,9 @@ class JarvisViewModel(
     @Volatile
     private var appInForeground: Boolean = true
 
+    @Volatile
+    private var pendingFloatingOverlayAfterPermission: Boolean = false
+
     private val _permissionOnboardingCompleted = MutableStateFlow(prefsRepo.isPermissionOnboardingCompleted())
     val permissionOnboardingCompleted: StateFlow<Boolean> = _permissionOnboardingCompleted.asStateFlow()
 
@@ -233,6 +236,13 @@ class JarvisViewModel(
 
     fun setAppInForeground(inForeground: Boolean) {
         appInForeground = inForeground
+        if (inForeground) {
+            refreshSystemSnapshot()
+            if (pendingFloatingOverlayAfterPermission && Settings.canDrawOverlays(appContext)) {
+                pendingFloatingOverlayAfterPermission = false
+                JarvisFloatingOverlayService.startOverlay(appContext)
+            }
+        }
     }
 
     fun updateChatDraft(draft: String) {
@@ -435,13 +445,17 @@ class JarvisViewModel(
 
     fun toggleFloatingOverlay() {
         if (overlayState.value.isRunning) {
+            pendingFloatingOverlayAfterPermission = false
             JarvisFloatingOverlayService.stopOverlay(appContext)
             return
         }
-        if (!android.provider.Settings.canDrawOverlays(appContext)) {
-            openSystemSettings(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+        if (!Settings.canDrawOverlays(appContext)) {
+            pendingFloatingOverlayAfterPermission = true
+            JarvisFloatingOverlayService.markPermissionRequired()
+            openExactPermissionSettings("overlay")
             return
         }
+        pendingFloatingOverlayAfterPermission = false
         JarvisFloatingOverlayService.startOverlay(appContext)
     }
 

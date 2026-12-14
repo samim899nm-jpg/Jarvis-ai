@@ -28,10 +28,12 @@ import com.example.model.PermissionStatusItem
 import com.example.model.ThemeMode
 import com.example.security.SecureCredentialStore
 import com.example.services.JarvisAccessibilityService
+import com.example.services.JarvisFloatingOverlayService
 import com.example.ui.screens.ApiKeyOnboardingScreen
 import com.example.ui.screens.CapabilitiesScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PermissionOnboardingScreen
 import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.SettingsCenterScreen
@@ -458,5 +460,51 @@ class Revision8VerificationTest {
             android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
             adjustMode
         )
+    }
+
+    @Test
+    fun homeScreen_exposesHistoryNavigationButtons() {
+        var openedHistoryCount = 0
+        composeRule.setContent {
+            JarvisV3Theme(ThemeMode.DARK, AccentPreset.EMERALD) {
+                HomeScreen(
+                    prefs = JarvisUserPreferences(userName = "Samim"),
+                    orbState = AiOrbState.IDLE,
+                    audioLevel = 0f,
+                    telemetry = DeviceTelemetry(networkConnected = true),
+                    modelState = ModelManagerUiState(hasKey = true),
+                    recentSessions = emptyList(),
+                    recentActions = emptyList(),
+                    isFloatingOrbActive = false,
+                    onOrbClick = {},
+                    onOpenVoice = {},
+                    onNewChat = {},
+                    onOpenSession = {},
+                    onOpenTool = {},
+                    onOpenDeviceAssistant = {},
+                    onOpenModelManager = {},
+                    onToggleFloatingOrb = {},
+                    onOpenSearch = {},
+                    onOpenSettings = {},
+                    onOpenHistory = { openedHistoryCount++ }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("home_history_button").performClick()
+        composeRule.onNodeWithTag("home_all_history_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, openedHistoryCount)
+    }
+
+    @Test
+    fun floatingOverlayService_handlesMissingPermissionAndStopSafely() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val started = JarvisFloatingOverlayService.startOverlay(context)
+        assertFalse(started)
+        assertFalse(JarvisFloatingOverlayService.overlayState.value.isRunning)
+        assertTrue(JarvisFloatingOverlayService.overlayState.value.lastStatus.contains("Display over other apps"))
+
+        JarvisFloatingOverlayService.stopOverlay(context)
+        assertFalse(JarvisFloatingOverlayService.overlayState.value.isRunning)
     }
 }
