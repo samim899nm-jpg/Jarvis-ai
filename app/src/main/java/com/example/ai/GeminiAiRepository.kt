@@ -90,16 +90,61 @@ class GeminiAiRepository(
             discoveredModels = discovery.chatModels,
             timeoutMs = timeoutMs
         )
-        val matchedModel = discovery.chatModels.firstOrNull { it.displayName == probe.modelUsed }
-            ?: discovery.chatModels.firstOrNull()
+        val reorderedChat = prioritizeWorkingModels(
+            models = discovery.chatModels,
+            quotaLimitedSlugs = probe.quotaLimitedSlugs,
+            preferredDisplayName = probe.modelUsed
+        )
+        if (reorderedChat != discovery.chatModels) {
+            discoveryEngine.updateCachedChatOrder(cleanKey, reorderedChat)
+        }
+
+        val matchedModel = reorderedChat.firstOrNull { it.displayName == probe.modelUsed }
+            ?: reorderedChat.firstOrNull()
+
+        // GET /v1beta/models already authenticated this key (200 OK). Do not block valid keys on transient RPM rate limits.
+        val isTransientRateLimitOnly = !probe.isWorking && probe.errorCategory == AiErrorCategory.RATE_LIMIT
+        val finalTestResult = if (isTransientRateLimitOnly) {
+            val topName = matchedModel?.displayName ?: "Gemini Auto"
+            probe.copy(
+                isWorking = true,
+                modelUsed = topName,
+                detail = "Connected • $topName (rate limit busy right now — ready to chat)"
+            )
+        } else {
+            probe
+        }
 
         return KeyValidationOutcome(
-            isValid = probe.isWorking,
-            discoveredChatModels = discovery.chatModels,
+            isValid = finalTestResult.isWorking,
+            discoveredChatModels = reorderedChat,
             discoveredTtsModels = discovery.ttsModels,
             activeModel = matchedModel,
-            testResult = probe
+            testResult = finalTestResult
         )
+    }
+
+    private fun prioritizeWorkingModels(
+        models: List<DiscoveredGeminiModel>,
+        quotaLimitedSlugs: List<String>,
+        preferredDisplayName: String = ""
+    ): List<DiscoveredGeminiModel> {
+        if (models.size <= 1 || quotaLimitedSlugs.isEmpty()) return models
+        val blocked = quotaLimitedSlugs.toSet()
+        val available = models.filter { it.slug !in blocked }
+        val limited = models.filter { it.slug in blocked }
+        if (available.isEmpty()) return models
+        val orderedAvailable = if (preferredDisplayName.isNotBlank()) {
+            val match = available.firstOrNull { it.displayName == preferredDisplayName }
+            if (match != null && available.first().slug != match.slug && "pro" in available.first().slug.lowercase()) {
+                listOf(match) + available.filter { it.slug != match.slug }
+            } else {
+                available
+            }
+        } else {
+            available
+        }
+        return orderedAvailable + limited
     }
 
     fun buildSystemInstruction(
@@ -212,6 +257,16 @@ class GeminiAiRepository(
 
         when (attempt) {
             is DirectRestAttempt.Success -> {
+                if (attempt.quotaLimitedModelSlugs.isNotEmpty()) {
+                    val reordered = prioritizeWorkingModels(
+                        models = discovery.chatModels,
+                        quotaLimitedSlugs = attempt.quotaLimitedModelSlugs,
+                        preferredDisplayName = attempt.displayModelName
+                    )
+                    if (reordered != discovery.chatModels) {
+                        discoveryEngine.updateCachedChatOrder(cleanKey, reordered)
+                    }
+                }
                 emit(
                     AiStreamEvent.Completed(
                         fullText = attempt.fullText,
@@ -238,6 +293,16 @@ class GeminiAiRepository(
                             onDelta = { chunk -> emit(AiStreamEvent.Delta(chunk)) }
                         )
                         if (retryAttempt is DirectRestAttempt.Success) {
+                            if (retryAttempt.quotaLimitedModelSlugs.isNotEmpty()) {
+                                val reordered = prioritizeWorkingModels(
+                                    models = refreshed.chatModels,
+                                    quotaLimitedSlugs = retryAttempt.quotaLimitedModelSlugs,
+                                    preferredDisplayName = retryAttempt.displayModelName
+                                )
+                                if (reordered != refreshed.chatModels) {
+                                    discoveryEngine.updateCachedChatOrder(cleanKey, reordered)
+                                }
+                            }
                             emit(
                                 AiStreamEvent.Completed(
                                     fullText = retryAttempt.fullText,

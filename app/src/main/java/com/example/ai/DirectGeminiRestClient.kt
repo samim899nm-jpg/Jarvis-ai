@@ -28,13 +28,15 @@ sealed interface DirectRestAttempt {
     data class Success(
         val fullText: String,
         val modelUsed: String,
-        val displayModelName: String
+        val displayModelName: String,
+        val quotaLimitedModelSlugs: List<String> = emptyList()
     ) : DirectRestAttempt
 
     data class Failure(
         val message: String,
         val category: AiErrorCategory,
-        val shouldRefreshModelsCache: Boolean = false
+        val shouldRefreshModelsCache: Boolean = false,
+        val quotaLimitedModelSlugs: List<String> = emptyList()
     ) : DirectRestAttempt
 }
 
@@ -44,7 +46,9 @@ sealed interface SingleModelCallResult {
         val httpCode: Int,
         val category: AiErrorCategory,
         val message: String,
-        val canFallbackToNextModel: Boolean
+        val canFallbackToNextModel: Boolean,
+        val isLimitZeroQuota: Boolean = false,
+        val retryAfterMs: Long = 0L
     ) : SingleModelCallResult
 }
 
@@ -126,7 +130,11 @@ class DirectGeminiRestClient(
         }
 
         var lastFailure: SingleModelCallResult.Err? = null
+        var bestRateLimitFailure: SingleModelCallResult.Err? = null
         var fallbackTriggerCount = 0
+        val quotaLimitedSlugs = mutableListOf<String>()
+        val rateLimitedModels = mutableListOf<DiscoveredGeminiModel>()
+        var suggestedRateRetryMs = 2_000L
 
         for (model in models) {
             currentCoroutineContext().ensureActive()
@@ -184,7 +192,8 @@ class DirectGeminiRestClient(
                     return DirectRestAttempt.Success(
                         fullText = res.text,
                         modelUsed = model.slug,
-                        displayModelName = model.displayName
+                        displayModelName = model.displayName,
+                        quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
                     )
                 }
                 is SingleModelCallResult.Err -> {
@@ -198,6 +207,15 @@ class DirectGeminiRestClient(
                         res
                     }
                     lastFailure = normalizedErr
+                    if (normalizedErr.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                        quotaLimitedSlugs.add(model.slug)
+                    } else if (normalizedErr.category == AiErrorCategory.RATE_LIMIT && !emittedAny) {
+                        rateLimitedModels.add(model)
+                        if (bestRateLimitFailure == null) bestRateLimitFailure = normalizedErr
+                        if (normalizedErr.retryAfterMs > 0L) {
+                            suggestedRateRetryMs = normalizedErr.retryAfterMs.coerceIn(1_200L, 3_500L)
+                        }
+                    }
                     Log.w(REST_TAG, "Model ${model.slug} failed (${normalizedErr.category})")
                     if (normalizedErr.category == AiErrorCategory.INVALID_KEY ||
                         normalizedErr.category == AiErrorCategory.NO_INTERNET ||
@@ -206,7 +224,8 @@ class DirectGeminiRestClient(
                         return DirectRestAttempt.Failure(
                             message = normalizedErr.message,
                             category = normalizedErr.category,
-                            shouldRefreshModelsCache = false
+                            shouldRefreshModelsCache = false,
+                            quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
                         )
                     }
                     if (!emittedAny && normalizedErr.canFallbackToNextModel) {
@@ -216,17 +235,65 @@ class DirectGeminiRestClient(
                     return DirectRestAttempt.Failure(
                         message = normalizedErr.message,
                         category = normalizedErr.category,
-                        shouldRefreshModelsCache = normalizedErr.category == AiErrorCategory.MODEL_UNAVAILABLE
+                        shouldRefreshModelsCache = normalizedErr.category == AiErrorCategory.MODEL_UNAVAILABLE,
+                        quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
                     )
                 }
             }
         }
 
-        val finalErr = lastFailure
+        // If at least one model only hit transient per-minute rate limit, pause briefly and retry once
+        if (rateLimitedModels.isNotEmpty() && connectivityProbe.isOnlineValidated()) {
+            delayFn(suggestedRateRetryMs)
+            for (model in rateLimitedModels) {
+                currentCoroutineContext().ensureActive()
+                var emittedRetry = false
+                val retryRes = try {
+                    withTimeout(timeoutMs.toLong().coerceAtLeast(10_000L)) {
+                        resolvedStreamExecutor.executeStream(
+                            apiKey = cleanKey,
+                            modelSlug = model.slug,
+                            payloadJson = payloadJson,
+                            timeoutMs = timeoutMs,
+                            onDelta = { delta ->
+                                emittedRetry = true
+                                onDelta(delta)
+                            }
+                        )
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    SingleModelCallResult.Err(0, AiErrorCategory.TIMEOUT, "Request timed out.", !emittedRetry)
+                }
+                if (retryRes is SingleModelCallResult.Ok) {
+                    return DirectRestAttempt.Success(
+                        fullText = retryRes.text,
+                        modelUsed = model.slug,
+                        displayModelName = model.displayName,
+                        quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
+                    )
+                } else if (retryRes is SingleModelCallResult.Err) {
+                    if (emittedRetry) {
+                        return DirectRestAttempt.Failure(
+                            message = retryRes.message,
+                            category = retryRes.category,
+                            shouldRefreshModelsCache = false,
+                            quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
+                        )
+                    }
+                    lastFailure = retryRes
+                    if (retryRes.category == AiErrorCategory.RATE_LIMIT) {
+                        bestRateLimitFailure = retryRes
+                    }
+                }
+            }
+        }
+
+        val finalErr = bestRateLimitFailure ?: lastFailure
         return DirectRestAttempt.Failure(
             message = finalErr?.message ?: "All available Gemini models failed to respond.",
             category = finalErr?.category ?: AiErrorCategory.MODEL_UNAVAILABLE,
-            shouldRefreshModelsCache = fallbackTriggerCount > 0
+            shouldRefreshModelsCache = fallbackTriggerCount > 0,
+            quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
         )
     }
 
@@ -272,7 +339,11 @@ class DirectGeminiRestClient(
         }
 
         var lastFailure: SingleModelCallResult.Err? = null
+        var bestRateLimitFailure: SingleModelCallResult.Err? = null
         var fallbackHits = 0
+        val quotaLimitedSlugs = mutableListOf<String>()
+        val rateLimitedModels = mutableListOf<DiscoveredGeminiModel>()
+        var suggestedRateRetryMs = 2_000L
 
         for (model in models) {
             currentCoroutineContext().ensureActive()
@@ -318,7 +389,8 @@ class DirectGeminiRestClient(
                     return DirectRestAttempt.Success(
                         fullText = res.text,
                         modelUsed = model.slug,
-                        displayModelName = model.displayName
+                        displayModelName = model.displayName,
+                        quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
                     )
                 }
                 is SingleModelCallResult.Err -> {
@@ -332,26 +404,73 @@ class DirectGeminiRestClient(
                         res
                     }
                     lastFailure = normalizedErr
+                    if (normalizedErr.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                        quotaLimitedSlugs.add(model.slug)
+                    } else if (normalizedErr.category == AiErrorCategory.RATE_LIMIT) {
+                        rateLimitedModels.add(model)
+                        if (bestRateLimitFailure == null) bestRateLimitFailure = normalizedErr
+                        if (normalizedErr.retryAfterMs > 0L) {
+                            suggestedRateRetryMs = normalizedErr.retryAfterMs.coerceIn(1_200L, 3_500L)
+                        }
+                    }
                     if (normalizedErr.category == AiErrorCategory.INVALID_KEY ||
                         normalizedErr.category == AiErrorCategory.NO_INTERNET ||
                         normalizedErr.category == AiErrorCategory.SAFETY_BLOCKED
                     ) {
-                        return DirectRestAttempt.Failure(normalizedErr.message, normalizedErr.category, false)
+                        return DirectRestAttempt.Failure(
+                            message = normalizedErr.message,
+                            category = normalizedErr.category,
+                            shouldRefreshModelsCache = false,
+                            quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
+                        )
                     }
                     if (normalizedErr.canFallbackToNextModel) {
                         fallbackHits++
                         continue
                     }
-                    return DirectRestAttempt.Failure(normalizedErr.message, normalizedErr.category, false)
+                    return DirectRestAttempt.Failure(
+                        message = normalizedErr.message,
+                        category = normalizedErr.category,
+                        shouldRefreshModelsCache = false,
+                        quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
+                    )
                 }
             }
         }
 
-        val err = lastFailure
+        if (rateLimitedModels.isNotEmpty() && connectivityProbe.isOnlineValidated()) {
+            delayFn(suggestedRateRetryMs)
+            for (model in rateLimitedModels) {
+                currentCoroutineContext().ensureActive()
+                val retryRes = try {
+                    withTimeout(timeoutMs.toLong().coerceAtLeast(10_000L)) {
+                        resolvedUnaryExecutor.executeUnary(cleanKey, model.slug, payloadJson, timeoutMs)
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    SingleModelCallResult.Err(0, AiErrorCategory.TIMEOUT, "Server timed out.", true)
+                }
+                if (retryRes is SingleModelCallResult.Ok) {
+                    return DirectRestAttempt.Success(
+                        fullText = retryRes.text,
+                        modelUsed = model.slug,
+                        displayModelName = model.displayName,
+                        quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
+                    )
+                } else if (retryRes is SingleModelCallResult.Err) {
+                    lastFailure = retryRes
+                    if (retryRes.category == AiErrorCategory.RATE_LIMIT) {
+                        bestRateLimitFailure = retryRes
+                    }
+                }
+            }
+        }
+
+        val err = bestRateLimitFailure ?: lastFailure
         return DirectRestAttempt.Failure(
             message = err?.message ?: "All available Gemini models failed to respond.",
             category = err?.category ?: AiErrorCategory.MODEL_UNAVAILABLE,
-            shouldRefreshModelsCache = fallbackHits > 0
+            shouldRefreshModelsCache = fallbackHits > 0,
+            quotaLimitedModelSlugs = quotaLimitedSlugs.distinct()
         )
     }
 
@@ -373,22 +492,18 @@ class DirectGeminiRestClient(
         }
 
         val started = System.currentTimeMillis()
-        val pingPayload = buildRequestPayload(
-            systemInstruction = "Reply briefly.",
-            history = emptyList(),
-            userPrompt = "Reply with OK.",
-            imageBitmap = null,
-            temperature = 0.1f,
-            maxTokens = 32
-        )
+        // Probe ALL eligible discovered models (Flash/Flash-Lite first so free-tier keys connect cleanly without stalling on Pro limit:0)
+        val probeOrder = discoveredModels.filter { "pro" !in it.slug.lowercase() } +
+            discoveredModels.filter { "pro" in it.slug.lowercase() }
+
         val probeRes = generateUnaryWithModelFallback(
             apiKey = clean,
-            models = discoveredModels.take(4),
+            models = probeOrder,
             systemInstruction = "Reply briefly.",
             userPrompt = "Reply with OK.",
             temperature = 0.1f,
-            maxTokens = 32,
-            timeoutMs = timeoutMs
+            maxTokens = 128,
+            timeoutMs = timeoutMs.coerceIn(10_000, 20_000)
         )
         val elapsed = System.currentTimeMillis() - started
         return when (probeRes) {
@@ -398,7 +513,8 @@ class DirectGeminiRestClient(
                 modelUsed = probeRes.displayModelName,
                 discoveredModelsCount = discoveredModels.size,
                 latencyMs = elapsed,
-                detail = "Connected • ${probeRes.displayModelName} (${elapsed}ms)"
+                detail = "Connected • ${probeRes.displayModelName} (${elapsed}ms)",
+                quotaLimitedSlugs = probeRes.quotaLimitedModelSlugs
             )
             is DirectRestAttempt.Failure -> ApiKeyTestResult(
                 maskedKey = masked,
@@ -408,7 +524,8 @@ class DirectGeminiRestClient(
                 isInvalidKey = probeRes.category == AiErrorCategory.INVALID_KEY,
                 discoveredModelsCount = discoveredModels.size,
                 latencyMs = elapsed,
-                detail = probeRes.message
+                detail = probeRes.message,
+                quotaLimitedSlugs = probeRes.quotaLimitedModelSlugs
             )
         }
     }
@@ -435,7 +552,19 @@ class DirectGeminiRestClient(
             return keptReversed.asReversed()
         }
 
+        data class HttpErrorDetails(
+            val category: AiErrorCategory,
+            val message: String,
+            val isLimitZeroQuota: Boolean = false,
+            val retryAfterMs: Long = 0L
+        )
+
         fun classifyHttpStatus(code: Int, rawBody: String): Pair<AiErrorCategory, String> {
+            val details = parseHttpErrorDetails(code, rawBody)
+            return details.category to details.message
+        }
+
+        fun parseHttpErrorDetails(code: Int, rawBody: String): HttpErrorDetails {
             val parsedMsg = runCatching {
                 JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
             }.getOrDefault("")
@@ -446,20 +575,55 @@ class DirectGeminiRestClient(
             val combined = parsedMsg.ifBlank { rawBody }.trim()
             val lower = "$combined $statusStr".lowercase()
 
+            val isLimitZero = "limit: 0" in lower || "limit:0" in lower || "\"quota_limit_value\":\"0\"" in lower
+            val isDailyQuota = "per day" in lower || "perday" in lower || "requestsperday" in lower || "daily" in lower
             val isQuotaWord = "resource_exhausted" in lower || "quota" in lower || "billing" in lower
-            val isRateLimit = code == 429 && ("rate limit" in lower || "too many requests" in lower || "per minute" in lower || !isQuotaWord)
+            val isRateLimit = code == 429 && !isLimitZero && !isDailyQuota && (
+                "rate limit" in lower ||
+                    "ratelimit" in lower ||
+                    "too many requests" in lower ||
+                    "per minute" in lower ||
+                    "perminute" in lower ||
+                    "requestsperminute" in lower ||
+                    "please retry in" in lower ||
+                    "try again in" in lower ||
+                    !isQuotaWord
+                )
+
+            val retryMatch = Regex("(?:retry\\s+in|try\\s+again\\s+in)\\s+(\\d+(?:\\.\\d+)?)s", RegexOption.IGNORE_CASE)
+                .find(combined)
+            val parsedRetryMs = retryMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                ?.let { (it * 1000.0).toLong().coerceIn(1_200L, 4_000L) } ?: 0L
 
             if (isRateLimit) {
-                return AiErrorCategory.RATE_LIMIT to "Rate limit reached. Tap Retry in a moment."
+                return HttpErrorDetails(
+                    category = AiErrorCategory.RATE_LIMIT,
+                    message = "Rate limit reached. Tap Retry in a moment.",
+                    isLimitZeroQuota = false,
+                    retryAfterMs = parsedRetryMs
+                )
             }
             if (code == 429 || isQuotaWord) {
-                return AiErrorCategory.QUOTA_EXCEEDED to "Free-tier quota reached for available models. Try again later or check your Google AI Studio quota."
+                val msg = if (isLimitZero) {
+                    "Free-tier quota is unavailable (limit: 0) on the checked models. Tap Retry or check billing/quota in Google AI Studio."
+                } else {
+                    "Free-tier quota reached for available models. Try again later or check your Google AI Studio quota."
+                }
+                return HttpErrorDetails(
+                    category = AiErrorCategory.QUOTA_EXCEEDED,
+                    message = msg,
+                    isLimitZeroQuota = isLimitZero,
+                    retryAfterMs = parsedRetryMs
+                )
             }
             val isInvalidKey = code == 401 ||
                 (code == 400 && ("api key" in lower || "api_key" in lower || "invalid key" in lower)) ||
                 (code == 403 && ("api key" in lower || "api_key" in lower || "permission" in lower || "denied" in lower || "disabled" in lower))
             if (isInvalidKey) {
-                return AiErrorCategory.INVALID_KEY to "Your Gemini API key was rejected or is invalid. Verify your key in Settings."
+                return HttpErrorDetails(
+                    category = AiErrorCategory.INVALID_KEY,
+                    message = "Your Gemini API key was rejected or is invalid. Verify your key in Settings."
+                )
             }
             val isModelUnavailable = code == 404 ||
                 "not found" in lower ||
@@ -467,12 +631,21 @@ class DirectGeminiRestClient(
                 "not supported" in lower ||
                 "model_not_found" in lower
             if (isModelUnavailable) {
-                return AiErrorCategory.MODEL_UNAVAILABLE to "Current Gemini model is temporarily unavailable."
+                return HttpErrorDetails(
+                    category = AiErrorCategory.MODEL_UNAVAILABLE,
+                    message = "Current Gemini model is temporarily unavailable."
+                )
             }
             if (code in 500..599) {
-                return AiErrorCategory.NETWORK_OR_SERVER to "Google Gemini servers are temporarily busy (HTTP $code). Tap Retry."
+                return HttpErrorDetails(
+                    category = AiErrorCategory.NETWORK_OR_SERVER,
+                    message = "Google Gemini servers are temporarily busy (HTTP $code). Tap Retry."
+                )
             }
-            return AiErrorCategory.NETWORK_OR_SERVER to (combined.ifBlank { "Gemini API error (HTTP $code)." })
+            return HttpErrorDetails(
+                category = AiErrorCategory.NETWORK_OR_SERVER,
+                message = combined.ifBlank { "Gemini API error (HTTP $code)." }
+            )
         }
 
         fun inspectSafetyBlock(rawJson: String): String? {
@@ -502,6 +675,15 @@ class DirectGeminiRestClient(
             if (candidates.length() == 0) return ""
             val content = candidates.optJSONObject(0)?.optJSONObject("content") ?: return ""
             val parts = content.optJSONArray("parts") ?: return ""
+            val answerOnly = buildString {
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (part.optBoolean("thought", false)) continue
+                    val t = part.optString("text").orEmpty()
+                    if (t.isNotEmpty()) append(t)
+                }
+            }
+            if (answerOnly.isNotEmpty()) return answerOnly
             buildString {
                 for (i in 0 until parts.length()) {
                     val t = parts.optJSONObject(i)?.optString("text").orEmpty()
@@ -621,15 +803,17 @@ class HttpGeminiUnaryExecutor(
                     )
                 }
             } else {
-                val (cat, msg) = DirectGeminiRestClient.classifyHttpStatus(code, body)
+                val details = DirectGeminiRestClient.parseHttpErrorDetails(code, body)
                 SingleModelCallResult.Err(
                     httpCode = code,
-                    category = cat,
-                    message = msg,
-                    canFallbackToNextModel = cat == AiErrorCategory.RATE_LIMIT ||
-                        cat == AiErrorCategory.QUOTA_EXCEEDED ||
-                        cat == AiErrorCategory.MODEL_UNAVAILABLE ||
-                        code >= 500
+                    category = details.category,
+                    message = details.message,
+                    canFallbackToNextModel = details.category == AiErrorCategory.RATE_LIMIT ||
+                        details.category == AiErrorCategory.QUOTA_EXCEEDED ||
+                        details.category == AiErrorCategory.MODEL_UNAVAILABLE ||
+                        code >= 500,
+                    isLimitZeroQuota = details.isLimitZeroQuota,
+                    retryAfterMs = details.retryAfterMs
                 )
             }
         } catch (e: CancellationException) {
@@ -699,15 +883,17 @@ class HttpGeminiStreamExecutor(
             if (code !in 200..299) {
                 val errBody = (conn.errorStream ?: conn.inputStream)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                val (cat, msg) = DirectGeminiRestClient.classifyHttpStatus(code, errBody)
+                val details = DirectGeminiRestClient.parseHttpErrorDetails(code, errBody)
                 return SingleModelCallResult.Err(
                     httpCode = code,
-                    category = cat,
-                    message = msg,
-                    canFallbackToNextModel = cat == AiErrorCategory.RATE_LIMIT ||
-                        cat == AiErrorCategory.QUOTA_EXCEEDED ||
-                        cat == AiErrorCategory.MODEL_UNAVAILABLE ||
-                        code >= 500
+                    category = details.category,
+                    message = details.message,
+                    canFallbackToNextModel = details.category == AiErrorCategory.RATE_LIMIT ||
+                        details.category == AiErrorCategory.QUOTA_EXCEEDED ||
+                        details.category == AiErrorCategory.MODEL_UNAVAILABLE ||
+                        code >= 500,
+                    isLimitZeroQuota = details.isLimitZeroQuota,
+                    retryAfterMs = details.retryAfterMs
                 )
             }
 

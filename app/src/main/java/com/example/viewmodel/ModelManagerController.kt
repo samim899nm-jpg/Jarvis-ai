@@ -50,6 +50,7 @@ class ModelManagerController(
     val state: StateFlow<ModelManagerUiState> = _state.asStateFlow()
 
     private var validationJob: Job? = null
+    private var pendingOnboardingKey: String? = null
 
     init {
         scope.launch {
@@ -118,26 +119,35 @@ class ModelManagerController(
             return
         }
 
+        val hadSavedKey = _state.value.hasKey
         val previousKey = getActiveGeminiKey()
         if (previousKey != null && previousKey != cleanKey) {
             aiRepo.clearModelCache()
+        }
+        if (!hadSavedKey) {
+            pendingOnboardingKey = cleanKey
         }
 
         validationJob?.cancel()
         validationJob = scope.launch {
             val masked = DirectGeminiRestClient.maskApiKey(cleanKey)
-            val saved = withContext(Dispatchers.IO) {
-                prefsRepo.saveSingleGeminiKey(
-                    rawKey = cleanKey,
-                    summary = "Connecting & discovering newest model...",
-                    healthy = null
-                )
+            val preSaved = if (hadSavedKey) {
+                val saved = withContext(Dispatchers.IO) {
+                    prefsRepo.saveSingleGeminiKey(
+                        rawKey = cleanKey,
+                        summary = "Connecting & discovering newest model...",
+                        healthy = null
+                    )
+                }
+                prefsRepo.setActiveCredentialId(saved.firstOrNull()?.id.orEmpty())
+                saved
+            } else {
+                _state.value.credentials
             }
-            prefsRepo.setActiveCredentialId(saved.firstOrNull()?.id.orEmpty())
 
             _state.value = _state.value.copy(
-                credentials = saved,
-                hasKey = true,
+                credentials = preSaved,
+                hasKey = hadSavedKey,
                 maskedKey = masked,
                 isValidating = true,
                 connectionStatus = KeyConnectionStatus.CONNECTING,
@@ -155,12 +165,20 @@ class ModelManagerController(
                     ?: outcome.discoveredChatModels.firstOrNull()?.displayName
                     ?: ""
                 val summary = outcome.testResult.detail
-                val updatedCreds = withContext(Dispatchers.IO) {
-                    prefsRepo.saveSingleGeminiKey(
-                        rawKey = cleanKey,
-                        summary = summary,
-                        healthy = outcome.isValid
-                    )
+                val shouldPersistKey = outcome.isValid || hadSavedKey
+                val updatedCreds = if (shouldPersistKey) {
+                    val savedCreds = withContext(Dispatchers.IO) {
+                        prefsRepo.saveSingleGeminiKey(
+                            rawKey = cleanKey,
+                            summary = summary,
+                            healthy = outcome.isValid
+                        )
+                    }
+                    prefsRepo.setActiveCredentialId(savedCreds.firstOrNull()?.id.orEmpty())
+                    pendingOnboardingKey = null
+                    savedCreds
+                } else {
+                    emptyList()
                 }
                 if (outcome.isValid && topModelName.isNotBlank()) {
                     prefsRepo.setActiveDiscoveredModelName(topModelName)
@@ -168,7 +186,7 @@ class ModelManagerController(
 
                 _state.value = ModelManagerUiState(
                     credentials = updatedCreds,
-                    hasKey = true,
+                    hasKey = shouldPersistKey,
                     maskedKey = masked,
                     isValidating = false,
                     connectionStatus = if (outcome.isValid) KeyConnectionStatus.CONNECTED else KeyConnectionStatus.ERROR,
@@ -185,6 +203,7 @@ class ModelManagerController(
             } catch (t: Throwable) {
                 val msg = "Connection failed. Check internet and tap Retry."
                 _state.value = _state.value.copy(
+                    hasKey = hadSavedKey,
                     isValidating = false,
                     connectionStatus = KeyConnectionStatus.ERROR,
                     errorCategory = AiErrorCategory.NETWORK_OR_SERVER,
@@ -201,7 +220,7 @@ class ModelManagerController(
     }
 
     fun retryConnection() {
-        val currentKey = getActiveGeminiKey()
+        val currentKey = getActiveGeminiKey() ?: pendingOnboardingKey
         if (currentKey.isNullOrBlank()) {
             _state.value = _state.value.copy(
                 hasKey = false,

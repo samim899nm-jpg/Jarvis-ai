@@ -186,7 +186,10 @@ fun ApiKeyOnboardingScreen(
                     }
                 }
 
-                if (modelState.hasKey && modelState.connectionStatus == KeyConnectionStatus.ERROR && !modelState.isValidating) {
+                if (modelState.connectionStatus == KeyConnectionStatus.ERROR &&
+                    !modelState.isValidating &&
+                    (modelState.hasKey || apiKeyInput.trim().isNotBlank())
+                ) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = onRetryConnection,

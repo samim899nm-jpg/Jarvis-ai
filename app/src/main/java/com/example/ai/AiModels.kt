@@ -90,7 +90,9 @@ data class ApiKeyTestResult(
     val modelUsed: String = "",
     val discoveredModelsCount: Int = 0,
     val latencyMs: Long = 0L,
-    val detail: String
+    val detail: String,
+    val quotaLimitedSlugs: List<String> = emptyList(),
+    val rateLimitedSlugs: List<String> = emptyList()
 )
 
 sealed interface AiStreamEvent {

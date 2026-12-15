@@ -231,6 +231,8 @@ class FemaleVoiceManager(
     private var geminiApiKeys: List<String> = emptyList()
     @Volatile
     private var geminiTtsModelSlugs: List<String> = emptyList()
+    @Volatile
+    private var geminiTtsCooldownUntilMs: Long = 0L
     private var geminiKeyCursor: Int = 0
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
@@ -254,6 +256,9 @@ class FemaleVoiceManager(
     ) {
         geminiApiKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }
         geminiTtsModelSlugs = ttsModelSlugs.map { it.trim() }.filter { it.isNotBlank() }
+        if (geminiApiKeys.isEmpty()) {
+            geminiTtsCooldownUntilMs = 0L
+        }
         val resolvedPersona = GeminiVoicePersona.fromName(personaName).voiceName
         val engineLabel = if (enabled && geminiApiKeys.isNotEmpty() && geminiTtsModelSlugs.isNotEmpty()) {
             "Gemini AI ($resolvedPersona)"
@@ -438,7 +443,7 @@ class FemaleVoiceManager(
         return next
     }
 
-    fun speak(text: String, interrupt: Boolean = true) {
+    fun speak(text: String, interrupt: Boolean = true, preferCloudAiVoice: Boolean = true) {
         val clean = text.trim()
         if (clean.isBlank()) return
         _state.value = _state.value.copy(lastSpokenText = clean)
@@ -456,10 +461,16 @@ class FemaleVoiceManager(
             tts?.stop()
         }
 
-        // Priority 1: Gemini AI Natural Neural Voice (when key + discovered >=3.0 TTS model available)
+        // Priority 1: Gemini AI Natural Neural Voice (when enabled, requested, key + TTS model exist, and not in 429 cooldown)
         val keys = geminiApiKeys
         val ttsModels = geminiTtsModelSlugs
-        if (_state.value.aiNaturalVoiceEnabled && keys.isNotEmpty() && ttsModels.isNotEmpty()) {
+        val now = System.currentTimeMillis()
+        if (preferCloudAiVoice &&
+            _state.value.aiNaturalVoiceEnabled &&
+            keys.isNotEmpty() &&
+            ttsModels.isNotEmpty() &&
+            now >= geminiTtsCooldownUntilMs
+        ) {
             val persona = _state.value.geminiVoicePersona
             playbackJob = scope.launch {
                 val playedViaGemini = speakWithGeminiNaturalVoice(clean, keys, ttsModels, persona)
@@ -491,19 +502,22 @@ class FemaleVoiceManager(
         )
 
         var anyPlayed = false
-        var nextDeferred = scope.async(Dispatchers.IO) {
-            geminiTtsClient.synthesizePcm(
-                apiKeys = keys,
-                ttsModelSlugs = ttsModels,
-                text = chunks.first(),
-                voiceName = persona,
-                startKeyIndex = geminiKeyCursor
-            )
-        }
-
         for (index in chunks.indices) {
-            val currentResult = nextDeferred.await()
+            val currentResult = withContext(Dispatchers.IO) {
+                geminiTtsClient.synthesizePcm(
+                    apiKeys = keys,
+                    ttsModelSlugs = ttsModels,
+                    text = chunks[index],
+                    voiceName = persona,
+                    startKeyIndex = geminiKeyCursor
+                )
+            }
             if (currentResult !is GeminiTtsResult.Success) {
+                if (currentResult is GeminiTtsResult.Failure &&
+                    (currentResult.statusCode == 429 || currentResult.statusCode == 403 || currentResult.statusCode == 404)
+                ) {
+                    geminiTtsCooldownUntilMs = System.currentTimeMillis() + 3L * 60_000L
+                }
                 if (!anyPlayed) {
                     _state.value = _state.value.copy(
                         isAiVoiceActive = false,
@@ -512,21 +526,6 @@ class FemaleVoiceManager(
                     return false
                 }
                 break
-            }
-
-            // Pre-fetch next chunk while playing the current PCM buffer so multi-sentence replies flow smoothly
-            nextDeferred = if (index + 1 < chunks.size) {
-                scope.async(Dispatchers.IO) {
-                    geminiTtsClient.synthesizePcm(
-                        apiKeys = keys,
-                        ttsModelSlugs = ttsModels,
-                        text = chunks[index + 1],
-                        voiceName = persona,
-                        startKeyIndex = geminiKeyCursor
-                    )
-                }
-            } else {
-                scope.async { GeminiTtsResult.Failure("End") }
             }
 
             geminiKeyCursor = (geminiKeyCursor + 1) % keys.size.coerceAtLeast(1)

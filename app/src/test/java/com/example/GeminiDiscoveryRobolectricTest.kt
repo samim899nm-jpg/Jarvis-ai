@@ -231,9 +231,114 @@ class GeminiDiscoveryRobolectricTest {
 
         assertEquals(AiErrorCategory.RATE_LIMIT, DirectGeminiRestClient.classifyHttpStatus(429, """{"error":{"message":"Too many requests"}}""").first)
         assertEquals(AiErrorCategory.QUOTA_EXCEEDED, DirectGeminiRestClient.classifyHttpStatus(429, """{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}""").first)
+        assertEquals(AiErrorCategory.RATE_LIMIT, DirectGeminiRestClient.classifyHttpStatus(429, """{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for quota metric 'Generate Content API requests per minute' and limit 'RequestsPerMinutePerProjectPerModel-FreeTier'. Please retry in 2.5s."}}""").first)
+        val limitZeroDetails = DirectGeminiRestClient.parseHttpErrorDetails(
+            429,
+            """{"error":{"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-3.1-pro-preview"}}"""
+        )
+        assertEquals(AiErrorCategory.QUOTA_EXCEEDED, limitZeroDetails.category)
+        assertTrue(limitZeroDetails.isLimitZeroQuota)
         assertEquals(AiErrorCategory.INVALID_KEY, DirectGeminiRestClient.classifyHttpStatus(401, """{"error":{"message":"API key not valid"}}""").first)
         assertEquals(AiErrorCategory.MODEL_UNAVAILABLE, DirectGeminiRestClient.classifyHttpStatus(404, """{"error":{"message":"Model not found"}}""").first)
         assertNotNull(DirectGeminiRestClient.inspectSafetyBlock("""{"promptFeedback":{"blockReason":"SAFETY"}}"""))
         assertNotNull(DirectGeminiRestClient.inspectSafetyBlock("""{"candidates":[{"finishReason":"SAFETY"}]}"""))
+    }
+
+    @Test
+    fun keyValidation_excludesImageAndCustomtoolsProbesPastTop4AndDemotesLimitZeroModels() = runTest {
+        val probedSlugs = mutableListOf<String>()
+        val catalogJson = """
+            {
+              "models": [
+                {"name": "models/gemini-3.5-pro-image-preview", "displayName": "Gemini 3.5 Pro Image", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-pro-customtools", "displayName": "Gemini 3.5 CustomTools", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-pro-preview", "displayName": "Gemini 3.5 Pro Preview", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.4-pro-preview", "displayName": "Gemini 3.4 Pro Preview", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.3-pro", "displayName": "Gemini 3.3 Pro", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.2-pro", "displayName": "Gemini 3.2 Pro", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.0-flash", "displayName": "Gemini 3.0 Flash", "supportedGenerationMethods": ["generateContent"]}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = GeminiModelCatalogParser.parseModelsResponse(catalogJson)
+        val parsedSlugs = parsed.chatModels.map { it.slug }
+        assertFalse(parsedSlugs.any { it.contains("-image") || it.contains("-customtools") })
+
+        val client = DirectGeminiRestClient(
+            unaryExecutor = GeminiUnaryExecutor { _, slug, _, _ ->
+                probedSlugs.add(slug)
+                if (slug == "gemini-3.0-flash") {
+                    SingleModelCallResult.Ok("OK")
+                } else {
+                    SingleModelCallResult.Err(
+                        httpCode = 429,
+                        category = AiErrorCategory.QUOTA_EXCEEDED,
+                        message = "Free-tier quota is unavailable (limit: 0).",
+                        canFallbackToNextModel = true,
+                        isLimitZeroQuota = true
+                    )
+                }
+            }
+        )
+
+        val repo = GeminiAiRepository(
+            cacheBackend = InMemoryModelCacheBackend(),
+            directClient = client,
+            modelsFetcher = { _, _ -> RawModelListFetchResult.Success(catalogJson) }
+        )
+
+        val outcome = repo.validateAndConnectKey("AIzaSyValidFreeTierKey1234567890")
+        assertTrue(outcome.isValid)
+        assertEquals("Gemini 3.0 Flash", outcome.activeModel?.displayName)
+        assertEquals("gemini-3.0-flash", probedSlugs.first())
+
+        // Also test when 5 Pro models appear BEFORE Flash in a pure fallback stream
+        probedSlugs.clear()
+        val unaryAllProFirst = client.verifyKeyOnDiscoveredModels(
+            apiKey = "AIzaSyValidFreeTierKey1234567890",
+            discoveredModels = parsed.chatModels.filter { "pro" in it.slug } + parsed.chatModels.filter { it.slug == "gemini-3.0-flash" }
+        )
+        assertTrue(unaryAllProFirst.isWorking)
+        assertEquals("Gemini 3.0 Flash", unaryAllProFirst.modelUsed)
+    }
+
+    @Test
+    fun keyValidation_connectsValidKeyWhenModelsListSucceedsAndProbeOnlyHitsTransientRateLimit() = runTest {
+        var attempts = 0
+        val recordedDelays = mutableListOf<Long>()
+        val catalogJson = """
+            {
+              "models": [
+                {"name": "models/gemini-3.1-flash-lite-preview", "displayName": "Gemini 3.1 Flash-Lite Preview", "supportedGenerationMethods": ["generateContent"]}
+              ]
+            }
+        """.trimIndent()
+
+        val client = DirectGeminiRestClient(
+            unaryExecutor = GeminiUnaryExecutor { _, _, _, _ ->
+                attempts++
+                SingleModelCallResult.Err(
+                    httpCode = 429,
+                    category = AiErrorCategory.RATE_LIMIT,
+                    message = "Rate limit reached. Tap Retry in a moment.",
+                    canFallbackToNextModel = true,
+                    retryAfterMs = 1_500L
+                )
+            },
+            delayFn = { recordedDelays.add(it) }
+        )
+
+        val repo = GeminiAiRepository(
+            cacheBackend = InMemoryModelCacheBackend(),
+            directClient = client,
+            modelsFetcher = { _, _ -> RawModelListFetchResult.Success(catalogJson) }
+        )
+
+        val outcome = repo.validateAndConnectKey("AIzaSyValidBusyRateLimitKey123456")
+        assertTrue(outcome.isValid)
+        assertEquals(2, attempts)
+        assertEquals(listOf(1_500L), recordedDelays)
+        assertEquals("Gemini 3.1 Flash-Lite Preview", outcome.activeModel?.displayName)
     }
 }

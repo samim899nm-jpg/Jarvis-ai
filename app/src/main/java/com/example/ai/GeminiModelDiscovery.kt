@@ -47,6 +47,13 @@ object GeminiModelCatalogParser {
         "deep-research",
         "native-audio",
         "-live",
+        "-image",
+        "image-preview",
+        "-customtools",
+        "-dialog",
+        "-audio",
+        "nano",
+        "bison",
         "alpha",
         "-exp",
         "experimental",
@@ -178,9 +185,10 @@ object GeminiModelCatalogParser {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val slug = o.optString("slug").trim()
+                    val lowerSlug = slug.lowercase()
                     val major = o.optInt("versionMajor", 0)
-                    // Enforce > 2 rule even when reading old cache entries
-                    if (slug.isBlank() || major <= 2) continue
+                    // Enforce > 2 rule & non-chat exclusions even when reading old cache entries
+                    if (slug.isBlank() || major <= 2 || EXCLUDED_KEYWORDS.any { it in lowerSlug }) continue
                     add(
                         DiscoveredGeminiModel(
                             slug = slug,
@@ -406,6 +414,13 @@ class GeminiModelCatalogEngine(
 
     fun getCachedTtsModels(apiKey: String): List<DiscoveredGeminiModel> =
         cacheStore.readLastKnownForKey(apiKey)?.second.orEmpty()
+
+    fun updateCachedChatOrder(apiKey: String, reorderedChatModels: List<DiscoveredGeminiModel>) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank() || reorderedChatModels.isEmpty()) return
+        val existingTts = cacheStore.readLastKnownForKey(cleanKey)?.second.orEmpty()
+        cacheStore.save(cleanKey, reorderedChatModels.distinctBy { it.slug }, existingTts, nowProvider())
+    }
 
     suspend fun getOrDiscoverModels(
         apiKey: String,

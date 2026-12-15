@@ -881,7 +881,12 @@ class JarvisViewModel(
     private fun speakIfEnabled(text: String) {
         if (userPrefs.value.voiceResponsesEnabled) {
             val cleaned = SpeechCleaner.forSpeech(text)
-            if (cleaned.isNotBlank()) femaleVoiceManager.speak(cleaned)
+            if (cleaned.isNotBlank()) {
+                femaleVoiceManager.speak(
+                    text = cleaned,
+                    preferCloudAiVoice = userPrefs.value.autoVoiceSpeechEnabled
+                )
+            }
         }
     }
 
