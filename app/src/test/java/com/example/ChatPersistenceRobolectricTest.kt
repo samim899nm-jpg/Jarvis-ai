@@ -141,12 +141,12 @@ class ChatPersistenceRobolectricTest {
         waitUntil { modelManager.state.value.hasKey }
         controller.sendMessage("What is Kotlin?")
 
-        // Immediately after send, user prompt must already be visible
+        // Immediately after send, user prompt must already be visible and request state active
         waitUntil { controller.activeMessages.value.any { it.role == "user" && it.content == "What is Kotlin?" } }
 
-        // Wait until streaming completes cleanly
-        waitUntil { !controller.state.value.isStreaming && !controller.state.value.isConnecting }
+        // Wait until both assistant reply is committed and streaming + DB write completes
         waitUntil { controller.activeMessages.value.size == 2 }
+        waitUntil { !controller.state.value.isStreaming && !controller.state.value.isConnecting }
 
         val msgs = controller.activeMessages.value
         assertEquals(2, msgs.size)
@@ -157,9 +157,53 @@ class ChatPersistenceRobolectricTest {
 
         // Verify Room DB persisted both messages and session ID
         val sid = controller.state.value.activeSessionId
+        waitUntil { dao.getMessagesSnapshot(sid).size == 2 }
         val dbMsgs = dao.getMessagesSnapshot(sid)
         assertEquals(2, dbMsgs.size)
         assertEquals(sid, prefsRepo.getLastActiveSessionId())
+    }
+
+    @Test
+    fun rapidQueuedSend_preservesAllUserPromptsAndAiRepliesInOrder() = runBlocking {
+        val prefs = JarvisUserPreferences(saveChatHistory = true, privacyStrictMode = false)
+        val aiRepo = buildFakeAiRepo("Reply processed cleanly.")
+        val modelManager = ModelManagerController(prefsRepo, aiRepo, scope) { prefs }
+        val codingController = CodingStudioController(db.codingProjectDao(), scope)
+        val dao = db.conversationDao()
+
+        val controller = ChatSessionController(
+            dao = dao,
+            aiRepo = aiRepo,
+            prefsRepo = prefsRepo,
+            modelManager = modelManager,
+            codingController = codingController,
+            scope = scope,
+            currentPrefs = { prefs },
+            isAppInForeground = { true },
+            onActiveSessionChanged = {},
+            onSpeakReply = {},
+            onBackgroundReply = { _, _, _, _ -> }
+        )
+
+        waitUntil { modelManager.state.value.hasKey }
+        controller.sendMessage("First question")
+        controller.sendMessage("Second question")
+
+        waitUntil {
+            controller.activeMessages.value.size == 4 &&
+                !controller.state.value.isStreaming &&
+                !controller.state.value.isConnecting &&
+                controller.state.value.queuedMessagesCount == 0
+        }
+
+        val msgs = controller.activeMessages.value
+        assertEquals(listOf("user", "assistant", "user", "assistant"), msgs.map { it.role })
+        assertEquals("First question", msgs[0].content)
+        assertEquals("Second question", msgs[2].content)
+
+        val sid = controller.state.value.activeSessionId
+        waitUntil { dao.getMessagesSnapshot(sid).size == 4 }
+        assertEquals(4, dao.getMessagesSnapshot(sid).size)
     }
 
     @Test

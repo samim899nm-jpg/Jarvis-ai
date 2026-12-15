@@ -127,6 +127,7 @@ class ChatSessionController(
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val requestQueue = ArrayDeque<PendingChatRequest>()
+    private var isRequestActive = false
     private var lastFailedRequest: PendingChatRequest? = null
     private var activeStreamJob: Job? = null
     private var activeAuxJob: Job? = null
@@ -245,8 +246,8 @@ class ChatSessionController(
 
     fun createNewSession(tool: JarvisToolId = JarvisToolId.GENERAL_ASSISTANT) {
         hasUserInteractedWithSession.set(true)
+        synchronized(requestQueue) { requestQueue.clear() }
         stopGeneration()
-        requestQueue.clear()
         lastFailedRequest = null
         val id = nextMonotonicTimestamp()
         _activeSessionIdFlow.value = id
@@ -280,8 +281,8 @@ class ChatSessionController(
 
     fun selectSession(session: ConversationSessionEntity) {
         hasUserInteractedWithSession.set(true)
+        synchronized(requestQueue) { requestQueue.clear() }
         stopGeneration()
-        requestQueue.clear()
         lastFailedRequest = null
         _activeSessionIdFlow.value = session.id
         onActiveSessionChanged(session.id)
@@ -307,8 +308,8 @@ class ChatSessionController(
             selectSession(existing)
             return
         }
+        synchronized(requestQueue) { requestQueue.clear() }
         stopGeneration()
-        requestQueue.clear()
         lastFailedRequest = null
         _activeSessionIdFlow.value = sessionId
         onActiveSessionChanged(sessionId)
@@ -431,10 +432,16 @@ class ChatSessionController(
             streamingText = ""
         )
         // Drain next queued prompt if user already queued another message
-        val next = requestQueue.removeFirstOrNull()
-        _state.value = _state.value.copy(queuedMessagesCount = requestQueue.size)
+        val (next, remainingQueueSize) = synchronized(requestQueue) {
+            val polled = requestQueue.removeFirstOrNull()
+            if (polled == null) {
+                isRequestActive = false
+            }
+            polled to requestQueue.size
+        }
+        _state.value = _state.value.copy(queuedMessagesCount = remainingQueueSize)
         if (next != null) {
-            launchChatRequest(next, persistUserTurn = false)
+            launchChatRequest(next, persistUserTurn = true)
         }
     }
 
@@ -451,6 +458,30 @@ class ChatSessionController(
         val sid = _state.value.activeSessionId
         val tool = _state.value.activeTool
         val prefs = currentPrefs()
+
+        val queuedSize = synchronized(requestQueue) {
+            if (isRequestActive) {
+                requestQueue.addLast(
+                    PendingChatRequest(
+                        sessionId = sid,
+                        tool = tool,
+                        prompt = text,
+                        imageBitmap = imageBitmap,
+                        attachmentLabel = attachmentLabel,
+                        attachmentTextContext = attachmentTextContext
+                    )
+                )
+                requestQueue.size
+            } else {
+                isRequestActive = true
+                -1
+            }
+        }
+        if (queuedSize >= 0) {
+            _state.value = _state.value.copy(queuedMessagesCount = queuedSize)
+            return
+        }
+
         val modelDisplayLabel = modelManager.state.value.activeModelDisplayName.ifBlank { "Gemini Auto" }
         val convertedPair = PhoneticBanglaTransliterator.formatUserPromptWithPhoneticHint(
             rawUserInput = text,
@@ -489,24 +520,6 @@ class ChatSessionController(
             localUserTempId = localUserItem.tempId
         )
 
-        if (_state.value.isStreaming && activeStreamJob?.isActive == true) {
-            // Queue cleanly so the input field and Send button never get stuck or drop user messages
-            val persistJob = scope.launch(Dispatchers.IO) {
-                val rowId = persistUserMessageToRoomIfAllowed(
-                    req = baseReq,
-                    displayText = displayText,
-                    timestamp = userTs,
-                    modelDisplayLabel = modelDisplayLabel
-                )
-                if (rowId > 0L) {
-                    markLocalMessagePersisted(sid, localUserItem.tempId, rowId)
-                }
-            }
-            requestQueue.addLast(baseReq.copy(persistJob = persistJob))
-            _state.value = _state.value.copy(queuedMessagesCount = requestQueue.size)
-            return
-        }
-
         val persistJob = scope.launch(Dispatchers.IO) {
             val rowId = persistUserMessageToRoomIfAllowed(
                 req = baseReq,
@@ -536,6 +549,7 @@ class ChatSessionController(
                     removeLocalMessageById(sid, trailingError.id)
                     withContext(Dispatchers.IO) { dao.deleteMessageById(trailingError.id) }
                 }
+                synchronized(requestQueue) { isRequestActive = true }
                 launchChatRequest(failed, persistUserTurn = false)
             }
             return
@@ -573,6 +587,16 @@ class ChatSessionController(
 
     private fun launchChatRequest(req: PendingChatRequest, persistUserTurn: Boolean) {
         activeStreamJob?.cancel()
+        val initialModelLabel = modelManager.state.value.activeModelDisplayName.ifBlank { "Gemini Auto" }
+        _state.value = _state.value.copy(
+            isConnecting = true,
+            isStreaming = true,
+            streamingText = "",
+            lastError = null,
+            lastErrorCategory = null,
+            canRetryLastFailed = false,
+            activeModelLabel = initialModelLabel
+        )
         activeStreamJob = scope.launch {
             req.persistJob?.join()
 
@@ -580,7 +604,7 @@ class ChatSessionController(
             val sid = req.sessionId
             val tool = req.tool
             val apiKey = modelManager.getActiveGeminiKey().orEmpty()
-            val modelDisplayLabel = modelManager.state.value.activeModelDisplayName.ifBlank { "Gemini Auto" }
+            val modelDisplayLabel = modelManager.state.value.activeModelDisplayName.ifBlank { initialModelLabel }
             prefsRepo.incrementRequestCount()
 
             val convertedPair = PhoneticBanglaTransliterator.formatUserPromptWithPhoneticHint(
@@ -832,10 +856,17 @@ class ChatSessionController(
             }
 
             // Automatically drain next queued prompt if present
-            val next = requestQueue.removeFirstOrNull()
-            _state.value = _state.value.copy(queuedMessagesCount = requestQueue.size)
+            val (next, remainingQueueSize) = synchronized(requestQueue) {
+                val polled = requestQueue.removeFirstOrNull()
+                if (polled == null) {
+                    isRequestActive = false
+                }
+                polled to requestQueue.size
+            }
+            _state.value = _state.value.copy(queuedMessagesCount = remainingQueueSize)
             if (next != null) {
-                launchChatRequest(next, persistUserTurn = false)
+                activeStreamJob = null
+                launchChatRequest(next, persistUserTurn = true)
             }
         }
     }
