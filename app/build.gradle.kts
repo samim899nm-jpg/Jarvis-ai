@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.jarviscontrol.xqkvmw"
+    applicationId = "com.aistudio.jarvisassistant.kvrzpt"
     minSdk = 26
     targetSdk = 36
     versionCode = 7
