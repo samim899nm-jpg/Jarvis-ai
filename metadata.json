@@ -1,6 +1,6 @@
 {
-  "name": "Jarvis",
-  "description": "Jarvis AI assistant powered exclusively by your Google Gemini API key with automatic newest free model discovery, voice mode, reminders, and Android device control",
+  "name": "Jarvis 5",
+  "description": "Jarvis 5 smart AI companion with a 3D holographic mesh orb, permanent cross-chat memory, proactive greetings, unlimited multi-page chats, all AI provider API keys with top-3 fast failover, voice mode, reminders, and Android device control",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

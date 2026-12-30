@@ -99,13 +99,13 @@ fun OnboardingScreen(
             )
 
             Text(
-                text = "Welcome to JARVIS V3.0",
+                text = "Welcome to JARVIS 5",
                 style = MaterialTheme.typography.headlineMedium,
                 color = palette.textPrimary,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Your personal Google Gemini AI assistant with automatic latest model connection, natural voice, heads-up notifications, and device control.",
+                text = "Your personal holographic AI companion with permanent memory, multi-page chats, any AI provider API key, fast top-3 failover, natural voice, and device control.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center

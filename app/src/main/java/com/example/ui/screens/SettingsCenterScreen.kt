@@ -944,7 +944,7 @@ fun SettingsCenterScreen(
                         }
                         if (memories.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
-                            memories.take(10).forEach { mem ->
+                            memories.take(50).forEach { mem ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -991,7 +991,7 @@ fun SettingsCenterScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "JARVIS V${BuildConfig.VERSION_NAME} • Total AI Requests: ${prefs.totalRequests}",
+                            text = "JARVIS 5 (v${BuildConfig.VERSION_NAME}) • Total AI Requests: ${prefs.totalRequests}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textPrimary
                         )
@@ -1008,10 +1008,11 @@ fun SettingsCenterScreen(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = "• Key Vault: Android Keystore AES-256-GCM (${if (modelState.hasKey) "1 key stored" else "No key"})\n" +
-                                    "• Auto Model: ${modelState.activeModelDisplayName.ifBlank { "Pending key verification" }}\n" +
+                                    "• Provider / Auto Model: ${modelState.activeProviderType.shortName} • ${modelState.activeModelDisplayName.ifBlank { "Pending key verification" }}\n" +
+                                    "• Permanent Memories: ${memories.size} saved\n" +
                                     "• Notifications: ${if (hasNotifPerm) "Granted (High Importance)" else "Denied (non-blocking)"}\n" +
                                     "• Voice Engine: ${voiceState.availableVoices.size} voices loaded\n" +
-                                    "• Chat History: Session-scoped with 60s request timeout",
+                                    "• Chat History: Multi-page sessions with fast-failover streaming",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary
                             )

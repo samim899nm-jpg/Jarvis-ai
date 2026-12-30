@@ -109,10 +109,10 @@ fun HomeScreen(
         modelState.healthOk == false -> palette.danger
         else -> if (telemetry.networkConnected) palette.accentCyan else palette.warning
     }
-    val activeLabel = modelState.activeModelDisplayName.ifBlank { "Gemini Auto" }
+    val activeLabel = modelState.activeModelDisplayName.ifBlank { "${modelState.activeProviderType.shortName} Auto" }
     val statusLabel = when {
         !telemetry.networkConnected -> "Offline • Device Controls Ready"
-        !hasAnyApiKey -> "Add Gemini Key • Tap Here"
+        !hasAnyApiKey -> "Add AI API Key • Tap Here"
         modelState.healthOk == true -> "$activeLabel • Connected"
         modelState.healthOk == false -> "Connection issue • Tap to Retry"
         else -> activeLabel
@@ -140,7 +140,7 @@ fun HomeScreen(
                             color = palette.textPrimary
                         )
                         Text(
-                            text = "JARVIS V3.0 • Voice & Device Assistant",
+                            text = "JARVIS 5 • Holographic AI Companion",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary
                         )

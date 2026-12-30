@@ -1117,7 +1117,8 @@ class ChatSessionController(
                     imageBitmap = bmp,
                     temperature = 0.4f,
                     maxTokens = prefs.speedMode.maxTokens,
-                    timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS
+                    timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS,
+                    providerHint = modelManager.state.value.activeProviderType
                 ).collect { ev ->
                     when (ev) {
                         is AiStreamEvent.Delta -> {
@@ -1174,7 +1175,8 @@ class ChatSessionController(
                     userPrompt = "$instruction\n\nURL: $url\nPage Text:\n${extractedText.take(5000)}",
                     temperature = 0.45f,
                     maxTokens = 1600,
-                    timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS
+                    timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS,
+                    providerHint = modelManager.state.value.activeProviderType
                 ).collect { ev ->
                     when (ev) {
                         is AiStreamEvent.Delta -> {
@@ -1226,7 +1228,8 @@ class ChatSessionController(
                     userPrompt = "Task: $taskLabel (${language.label})\nInstruction: $prompt\n\nCode:\n```${language.extension}\n${code.take(6000)}\n```",
                     temperature = 0.3f,
                     maxTokens = 3200,
-                    timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS
+                    timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS,
+                    providerHint = modelManager.state.value.activeProviderType
                 ).collect { ev ->
                     when (ev) {
                         is AiStreamEvent.Delta -> {

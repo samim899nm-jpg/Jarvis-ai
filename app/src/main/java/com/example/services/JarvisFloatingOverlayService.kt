@@ -11,8 +11,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -62,7 +65,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 data class FloatingOverlayState(
     val isRunning: Boolean = false,
@@ -78,8 +83,8 @@ private enum class OrbVisualMode {
 }
 
 /**
- * Floating JARVIS AI V3.0 Glowing Orb & Assistant Card (SYSTEM_ALERT_WINDOW).
- * Uses animated Emerald/Cyan glow halo, safe Android 14+ foreground-service fallback,
+ * Floating JARVIS 5 Holographic Mesh Orb & Assistant Card (SYSTEM_ALERT_WINDOW).
+ * Uses animated 3D wireframe lattice mesh glow, safe Android 14+ foreground-service fallback,
  * clamped screen coordinates so neither the orb nor the expanded panel ever clips off-screen,
  * and persistent (x, y) coordinates via UserPreferencesRepository.
  */
@@ -89,7 +94,7 @@ class JarvisFloatingOverlayService : Service() {
     private var rootContainer: LinearLayout? = null
     private var orbContainer: FrameLayout? = null
     private var glowHaloView: View? = null
-    private var orbRingView: View? = null
+    private var orbRingView: HolographicMeshOrbView? = null
     private var orbCoreView: TextView? = null
     private var glowAnimator: ValueAnimator? = null
     private var panelView: LinearLayout? = null
@@ -333,8 +338,8 @@ class JarvisFloatingOverlayService : Service() {
             clipToPadding = false
         }
 
-        // V3.0 Glowing Animated Emerald + Cyan Halo Orb
-        val orbSizePx = dp(76)
+        // JARVIS 5 Glowing Animated Holographic Wireframe Mesh Orb
+        val orbSizePx = dp(78)
         val orbFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(orbSizePx, orbSizePx)
             clipChildren = false
@@ -344,32 +349,32 @@ class JarvisFloatingOverlayService : Service() {
         val halo = View(this).apply {
             layoutParams = FrameLayout.LayoutParams(orbSizePx, orbSizePx, Gravity.CENTER)
         }
-        val ring = View(this).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(60), dp(60), Gravity.CENTER)
+        val ring = HolographicMeshOrbView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(66), dp(66), Gravity.CENTER)
         }
         val core = TextView(this).apply {
-            text = "J"
-            textSize = 19f
+            text = "J5"
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#6EE7B7"))
             gravity = Gravity.CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(50), dp(50), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    Color.parseColor("#F50E241E"),
-                    Color.parseColor("#F5070B0E")
+                    Color.parseColor("#CC0E241E"),
+                    Color.parseColor("#CC070B0E")
                 )
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(2), Color.parseColor("#34D399"))
+                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#8834D399"))
             }
-            elevation = dp(10).toFloat()
+            elevation = dp(8).toFloat()
         }
 
         orbFrame.addView(halo)
-        orbFrame.addView(ring)
         orbFrame.addView(core)
+        orbFrame.addView(ring)
 
         glowHaloView = halo
         orbRingView = ring
@@ -433,7 +438,7 @@ class JarvisFloatingOverlayService : Service() {
             }
         }
 
-        // V3.0 Graphite Floating Card
+        // JARVIS 5 Graphite Floating Card
         val panel = buildExpandedPanel()
         panel.visibility = View.GONE
 
@@ -484,11 +489,7 @@ class JarvisFloatingOverlayService : Service() {
                 Color.parseColor(edgeHex)
             )
         }
-        ring.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.TRANSPARENT)
-            setStroke(dp(2), Color.parseColor(textHex))
-        }
+        ring.updateColors(Color.parseColor(textHex), Color.parseColor(midHex))
         core.setTextColor(Color.parseColor(textHex))
 
         glowAnimator?.cancel()
@@ -501,28 +502,104 @@ class JarvisFloatingOverlayService : Service() {
             halo.scaleX = 1f
             halo.scaleY = 1f
             halo.alpha = 0.85f
+            ring.phase = 0.35f
+            ring.invalidate()
             return
         }
 
         val durationMs = when (mode) {
-            OrbVisualMode.LISTENING, OrbVisualMode.WORKING -> 720L
-            OrbVisualMode.ERROR -> 1100L
-            OrbVisualMode.IDLE -> 1650L
+            OrbVisualMode.LISTENING, OrbVisualMode.WORKING -> 900L
+            OrbVisualMode.ERROR -> 1300L
+            OrbVisualMode.IDLE -> 2200L
         }
         glowAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs
             repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
+            repeatMode = ValueAnimator.RESTART
             interpolator = AccelerateDecelerateInterpolator()
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
-                val scale = 0.88f + 0.16f * t
+                val pulse = 0.5f + 0.5f * sin(t * 2f * Math.PI).toFloat()
+                val scale = 0.88f + 0.16f * pulse
                 halo.scaleX = scale
                 halo.scaleY = scale
-                halo.alpha = 0.52f + 0.48f * t
-                ring.alpha = 0.65f + 0.35f * t
+                halo.alpha = 0.50f + 0.45f * pulse
+                ring.phase = t
+                ring.alpha = 0.82f + 0.18f * pulse
+                ring.invalidate()
             }
             start()
+        }
+    }
+
+    private class HolographicMeshOrbView(context: Context) : View(context) {
+        var phase: Float = 0f
+        private var primaryColor: Int = Color.parseColor("#6EE7B7")
+        private var secondaryColor: Int = Color.parseColor("#34D399")
+        private val wirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = context.resources.displayMetrics.density * 1.1f
+        }
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = context.resources.displayMetrics.density * 1.6f
+        }
+        private val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val ovalRect = RectF()
+
+        fun updateColors(primary: Int, secondary: Int) {
+            primaryColor = primary
+            secondaryColor = secondary
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val radius = (minOf(width, height) / 2f) - rimPaint.strokeWidth - 2f
+            if (radius <= 0f) return
+
+            val angle = phase * (Math.PI * 2.0)
+
+            // Outer translucent specular rim
+            rimPaint.color = primaryColor
+            rimPaint.alpha = 200
+            canvas.drawCircle(cx, cy, radius, rimPaint)
+
+            // Latitude wireframe rings
+            wirePaint.color = primaryColor
+            val latFractions = floatArrayOf(-0.6f, -0.25f, 0.25f, 0.6f)
+            for (frac in latFractions) {
+                val ry = radius * kotlin.math.sqrt((1f - frac * frac).coerceAtLeast(0f))
+                val y = cy + radius * frac
+                ovalRect.set(cx - ry, y - ry * 0.22f, cx + ry, y + ry * 0.22f)
+                wirePaint.alpha = 115
+                canvas.drawOval(ovalRect, wirePaint)
+            }
+
+            // Rotating longitude wireframe meridians ("জালি জালি ইফেক্ট")
+            for (i in 0 until 4) {
+                val lonAngle = angle + i * (Math.PI / 4.0)
+                val rx = kotlin.math.abs(cos(lonAngle)).toFloat() * radius
+                ovalRect.set(cx - rx.coerceAtLeast(2f), cy - radius, cx + rx.coerceAtLeast(2f), cy + radius)
+                wirePaint.color = if (i % 2 == 0) primaryColor else secondaryColor
+                wirePaint.alpha = if (i % 2 == 0) 145 else 105
+                canvas.drawOval(ovalRect, wirePaint)
+            }
+
+            // Orbiting holographic nodes on the outer lattice
+            nodePaint.color = primaryColor
+            for (j in 0 until 6) {
+                val theta = angle + j * (Math.PI / 3.0)
+                val tilt = if (j % 2 == 0) 0.35f else -0.35f
+                val nx = cx + cos(theta).toFloat() * radius * 0.96f
+                val ny = cy + sin(theta).toFloat() * radius * tilt
+                nodePaint.alpha = if (sin(theta) > 0) 235 else 120
+                canvas.drawCircle(nx, ny, if (sin(theta) > 0) 3.4f else 2.0f, nodePaint)
+            }
         }
     }
 
@@ -544,7 +621,7 @@ class JarvisFloatingOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "JARVIS Orb"
+            text = "JARVIS 5 Orb"
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F3F6F8"))
@@ -984,7 +1061,7 @@ class JarvisFloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("JARVIS V3.0 Glowing Orb")
+            .setContentTitle("JARVIS 5 Mesh Orb")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)

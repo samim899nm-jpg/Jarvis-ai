@@ -800,8 +800,21 @@ class JarvisViewModel(
 
     fun buildMemoryExportJson(): String {
         val root = JSONObject()
-        root.put("app", "JARVIS AI V3.0")
+        root.put("app", "JARVIS 5")
+        root.put("version", com.example.BuildConfig.VERSION_NAME)
         root.put("exportedAt", System.currentTimeMillis())
+        val memArr = JSONArray()
+        memories.value.forEach { mem ->
+            memArr.put(JSONObject().apply {
+                put("id", mem.id)
+                put("category", mem.category)
+                put("content", mem.content)
+                put("sourceSessionId", mem.sourceSessionId)
+                put("createdAtMs", mem.createdAtMs)
+                put("updatedAtMs", mem.updatedAtMs)
+            })
+        }
+        root.put("memories", memArr)
         val msgs = JSONArray()
         chatController.allMessages.value.forEach { m ->
             msgs.put(JSONObject().apply {

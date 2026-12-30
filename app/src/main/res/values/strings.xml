@@ -1,10 +1,10 @@
 <resources>
-    <string name="app_name">Jarvis</string>
-    <string name="app_tagline">JARVIS AI V3.0</string>
-    <string name="accessibility_service_label">Jarvis Device Control Helper</string>
-    <string name="accessibility_service_description">Executes explicit user-triggered navigation, screen context reading (excluding passwords), tap, scroll, and code paste actions when requested via JARVIS Voice or Floating Orb.</string>
-    <string name="notification_listener_label">Jarvis Notification Reader</string>
-    <string name="ai_sample_notice">AI powered by your Google Gemini API key with automatic model discovery and local Android device control.</string>
+    <string name="app_name">Jarvis 5</string>
+    <string name="app_tagline">JARVIS 5</string>
+    <string name="accessibility_service_label">Jarvis 5 Device Control Helper</string>
+    <string name="accessibility_service_description">Executes explicit user-triggered navigation, screen context reading (excluding passwords), tap, scroll, and code paste actions when requested via JARVIS 5 Voice or Floating Orb.</string>
+    <string name="notification_listener_label">Jarvis 5 Notification Reader</string>
+    <string name="ai_sample_notice">AI powered by your API key (Gemini, OpenAI, Groq, OpenRouter, Claude &amp; more) with automatic top-3 fast model discovery and local Android device control.</string>
     <string name="nav_home">Home</string>
     <string name="nav_history">History</string>
     <string name="nav_voice">Voice</string>
@@ -13,7 +13,7 @@
     <string name="nav_settings">Settings</string>
     <string name="nav_permissions">Permissions</string>
     <string name="nav_capabilities">Capabilities</string>
-    <string name="command_hint">Message Jarvis...</string>
-    <string name="onboarding_permissions_title">Grant Jarvis Core Access</string>
-    <string name="onboarding_api_title">Connect Google Gemini</string>
+    <string name="command_hint">Message Jarvis 5...</string>
+    <string name="onboarding_permissions_title">Grant Jarvis 5 Core Access</string>
+    <string name="onboarding_api_title">Connect Jarvis 5 AI</string>
 </resources>
