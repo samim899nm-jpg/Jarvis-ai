@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
@@ -103,7 +104,9 @@ fun VoiceAssistantScreen(
     hasConfiguredApiKey: Boolean = true,
     onOpenModelManager: () -> Unit = {},
     onToggleAutoSpeech: (Boolean) -> Unit = {},
-    onTogglePhoneticMode: (Boolean) -> Unit = {}
+    onTogglePhoneticMode: (Boolean) -> Unit = {},
+    onOpenAiCall: () -> Unit = {},
+    onOpenVoiceStudio: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val context = LocalContext.current
@@ -169,7 +172,14 @@ fun VoiceAssistantScreen(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    V3StatusPill(
+                        label = "AI Call",
+                        color = palette.accent,
+                        icon = Icons.Rounded.Call,
+                        modifier = Modifier.testTag("voice_open_ai_call_pill"),
+                        onClick = onOpenAiCall
+                    )
                     V3StatusPill(
                         label = if (voiceState.continuousMode) "Hands-Free On" else "Hands-Free",
                         color = if (voiceState.continuousMode) palette.accentCyan else palette.textSecondary,
@@ -178,10 +188,10 @@ fun VoiceAssistantScreen(
                         onClick = { onToggleContinuous(!voiceState.continuousMode) }
                     )
                     IconButton(
-                        onClick = onOpenVoiceSettings,
+                        onClick = onOpenVoiceStudio,
                         modifier = Modifier.testTag("voice_settings_button")
                     ) {
-                        Icon(Icons.Rounded.Tune, contentDescription = "Voice Settings", tint = palette.textPrimary)
+                        Icon(Icons.Rounded.Tune, contentDescription = "Voice Studio", tint = palette.textPrimary)
                     }
                 }
             }

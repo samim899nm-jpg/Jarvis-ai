@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,7 +17,6 @@ import com.example.model.AssistantLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.Locale
 
 data class ChatInputMicState(
     val isListening: Boolean = false,
@@ -26,8 +26,9 @@ data class ChatInputMicState(
 
 /**
  * Dedicated speech recognizer strictly for the inline Chat-input microphone button.
- * Completely isolated from [FemaleVoiceManager] and the Voice-mode Orb so recording in Chat
- * never opens the Voice screen or animates the Voice Orb.
+ * Coordinates exclusive microphone access via [AudioSessionController] and populates the
+ * chat draft cleanly for user review/editing without auto-sending prematurely or corrupting
+ * English/Hindi phrases.
  */
 class ChatInputVoiceHelper(
     private val context: Context,
@@ -39,6 +40,12 @@ class ChatInputVoiceHelper(
 
     private val _state = MutableStateFlow(ChatInputMicState())
     val state: StateFlow<ChatInputMicState> = _state.asStateFlow()
+
+    init {
+        AudioSessionController.registerStopHandler(ActiveMicOwner.CHAT_MIC) {
+            stopListening()
+        }
+    }
 
     fun startListening(
         language: AssistantLanguage,
@@ -64,6 +71,8 @@ class ChatInputVoiceHelper(
             return
         }
 
+        AudioSessionController.claimMicSession(appContext, ActiveMicOwner.CHAT_MIC)
+
         mainHandler.post {
             runCatching {
                 speechRecognizer?.destroy()
@@ -79,6 +88,7 @@ class ChatInputVoiceHelper(
                             _state.value = _state.value.copy(isListening = false)
                         }
                         override fun onError(error: Int) {
+                            AudioSessionController.releaseMicSession(appContext, ActiveMicOwner.CHAT_MIC)
                             val msg = when (error) {
                                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                                     "Microphone permission required for chat voice input."
@@ -97,11 +107,15 @@ class ChatInputVoiceHelper(
                             )
                         }
                         override fun onResults(results: Bundle?) {
+                            AudioSessionController.releaseMicSession(appContext, ActiveMicOwner.CHAT_MIC)
                             val raw = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                                 ?.firstOrNull()?.trim().orEmpty()
                             _state.value = ChatInputMicState(isListening = false)
                             if (raw.isNotBlank()) {
-                                val resolved = if (phoneticBanglaEnabled && PhoneticBanglaTransliterator.containsLatinLetters(raw)) {
+                                val resolved = if (language == AssistantLanguage.BENGALI &&
+                                    phoneticBanglaEnabled &&
+                                    PhoneticBanglaTransliterator.containsLatinLetters(raw)
+                                ) {
                                     PhoneticBanglaTransliterator.transliterateBanglishToBangla(raw)
                                 } else {
                                     raw
@@ -123,15 +137,22 @@ class ChatInputVoiceHelper(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    val tag = when {
-                        phoneticBanglaEnabled -> "en-US"
-                        autoVoiceSpeechEnabled || language == AssistantLanguage.AUTO -> Locale.getDefault().toLanguageTag()
-                        else -> language.bcp47
+                    if (language != AssistantLanguage.AUTO) {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.bcp47)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.bcp47)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                        putStringArrayListExtra(
+                            RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                            arrayListOf("en-US", "bn-BD", "hi-IN")
+                        )
+                    } else if (autoVoiceSpeechEnabled) {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                     }
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
                 }
                 speechRecognizer?.startListening(intent)
             }.onFailure {
+                AudioSessionController.releaseMicSession(appContext, ActiveMicOwner.CHAT_MIC)
                 _state.value = ChatInputMicState(
                     isListening = false,
                     errorMessage = "Could not start chat microphone."
@@ -144,6 +165,7 @@ class ChatInputVoiceHelper(
         mainHandler.post {
             runCatching { speechRecognizer?.stopListening() }
             _state.value = _state.value.copy(isListening = false)
+            AudioSessionController.releaseMicSession(appContext, ActiveMicOwner.CHAT_MIC)
         }
     }
 
@@ -152,9 +174,11 @@ class ChatInputVoiceHelper(
     }
 
     fun release() {
+        AudioSessionController.unregisterStopHandler(ActiveMicOwner.CHAT_MIC)
         mainHandler.post {
             runCatching { speechRecognizer?.destroy() }
             speechRecognizer = null
         }
+        AudioSessionController.releaseMicSession(appContext, ActiveMicOwner.CHAT_MIC)
     }
 }

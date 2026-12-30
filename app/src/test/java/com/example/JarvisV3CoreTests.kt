@@ -74,11 +74,11 @@ class JarvisV3CoreTests {
         assertEquals(SpeedMode.FAST, SpeedMode.EXTREME.next())
         assertEquals(SpeedMode.EXTREME, SpeedMode.fromId("extreme"))
 
-        assertEquals(6, AiOrbState.entries.size)
+        assertEquals(8, AiOrbState.entries.size)
         assertEquals(3, AnimationQuality.entries.size)
         assertEquals(3, ThemeMode.entries.size)
-        assertEquals(4, AccentPreset.entries.size)
-        assertEquals(11, JarvisToolId.entries.size)
+        assertEquals(6, AccentPreset.entries.size)
+        assertEquals(12, JarvisToolId.entries.size)
     }
 
     @Test
@@ -152,10 +152,10 @@ class JarvisV3CoreTests {
     @Test
     fun userPreferences_defaultsToLiteMode60sTimeoutAndNaturalVoice() {
         val defaults = JarvisUserPreferences()
-        assertTrue(defaults.liteModeEnabled)
+        assertFalse(defaults.liteModeEnabled)
         assertTrue(defaults.aiNaturalVoiceEnabled)
         assertEquals("Aoede", defaults.geminiVoicePersona)
-        assertEquals(AnimationQuality.LOW, defaults.animationQuality)
+        assertEquals(AnimationQuality.BALANCED, defaults.animationQuality)
         assertEquals(60, defaults.requestTimeoutSeconds)
         assertEquals(60_000, DEFAULT_GEMINI_TIMEOUT_MS)
         assertEquals("", defaults.activeDiscoveredModelName)

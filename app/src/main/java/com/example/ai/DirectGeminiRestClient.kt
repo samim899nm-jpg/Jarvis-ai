@@ -897,29 +897,29 @@ class HttpGeminiUnaryExecutor(
             SingleModelCallResult.Err(0, AiErrorCategory.TIMEOUT, "Server timed out after ${timeoutMs / 1000}s.", true)
         } catch (_: InterruptedIOException) {
             SingleModelCallResult.Err(0, AiErrorCategory.TIMEOUT, "Server timed out after ${timeoutMs / 1000}s.", true)
-        } catch (_: UnknownHostException) {
+        } catch (e: UnknownHostException) {
             if (connectivityProbe.isOnlineValidated()) {
-                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary DNS or route hiccup while online.", true)
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), true)
             } else {
-                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet connection. Connect to Wi-Fi or mobile data.", false)
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), false)
             }
-        } catch (_: ConnectException) {
+        } catch (e: ConnectException) {
             if (connectivityProbe.isOnlineValidated()) {
-                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary server connection reset while online.", true)
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), true)
             } else {
-                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "Cannot reach Gemini servers. Check internet connection.", false)
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), false)
             }
-        } catch (_: NoRouteToHostException) {
+        } catch (e: NoRouteToHostException) {
             if (connectivityProbe.isOnlineValidated()) {
-                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary routing error while online.", true)
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), true)
             } else {
-                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet route available.", false)
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), false)
             }
         } catch (e: Exception) {
             SingleModelCallResult.Err(
                 httpCode = 0,
                 category = AiErrorCategory.NETWORK_OR_SERVER,
-                message = "Connection error (${e.javaClass.simpleName}). Tap Retry.",
+                message = AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"),
                 canFallbackToNextModel = true
             )
         } finally {
@@ -1017,29 +1017,29 @@ class HttpGeminiStreamExecutor(
             SingleModelCallResult.Err(0, AiErrorCategory.TIMEOUT, "Server timed out after ${timeoutMs / 1000}s.", true)
         } catch (_: InterruptedIOException) {
             SingleModelCallResult.Err(0, AiErrorCategory.TIMEOUT, "Server timed out after ${timeoutMs / 1000}s.", true)
-        } catch (_: UnknownHostException) {
+        } catch (e: UnknownHostException) {
             if (connectivityProbe.isOnlineValidated()) {
-                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary DNS hiccup while online.", true)
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), true)
             } else {
-                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet connection. Connect to Wi-Fi or mobile data.", false)
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), false)
             }
-        } catch (_: ConnectException) {
+        } catch (e: ConnectException) {
             if (connectivityProbe.isOnlineValidated()) {
-                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary connection reset while online.", true)
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), true)
             } else {
-                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "Cannot reach Gemini servers. Check internet connection.", false)
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), false)
             }
-        } catch (_: NoRouteToHostException) {
+        } catch (e: NoRouteToHostException) {
             if (connectivityProbe.isOnlineValidated()) {
-                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, "Temporary routing error while online.", true)
+                SingleModelCallResult.Err(0, AiErrorCategory.NETWORK_OR_SERVER, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), true)
             } else {
-                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, "No internet route available.", false)
+                SingleModelCallResult.Err(0, AiErrorCategory.NO_INTERNET, AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"), false)
             }
         } catch (e: Exception) {
             SingleModelCallResult.Err(
                 httpCode = 0,
                 category = AiErrorCategory.NETWORK_OR_SERVER,
-                message = "Connection error (${e.javaClass.simpleName}). Tap Retry.",
+                message = AndroidConnectivityProbe.classifyNetworkError(e, "generativelanguage.googleapis.com"),
                 canFallbackToNextModel = true
             )
         } finally {

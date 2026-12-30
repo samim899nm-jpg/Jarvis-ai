@@ -142,7 +142,12 @@ fun SettingsCenterScreen(
     memories: List<JarvisMemoryEntity> = emptyList(),
     onAddMemory: (String) -> Unit = {},
     onDeleteMemory: (Long) -> Unit = {},
-    onClearMemories: () -> Unit = {}
+    onClearMemories: () -> Unit = {},
+    onOpenVoiceStudio: () -> Unit = {},
+    onSetVoiceGender: (com.example.model.VoiceGenderProfile) -> Unit = {},
+    onSetSplashEnabled: (Boolean) -> Unit = {},
+    onOpenFloatingAssistant: () -> Unit = {},
+    onOpenAbout: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val context = LocalContext.current
@@ -540,6 +545,14 @@ fun SettingsCenterScreen(
                             Text("Compact Chat Density", color = palette.textPrimary)
                             Switch(checked = prefs.compactChatMode, onCheckedChange = onSetCompactChat)
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Animated Startup Splash", color = palette.textPrimary)
+                            Switch(checked = prefs.splashEnabled, onCheckedChange = onSetSplashEnabled)
+                        }
                     }
                 }
             }
@@ -583,12 +596,24 @@ fun SettingsCenterScreen(
 
                         if (prefs.aiNaturalVoiceEnabled) {
                             Spacer(Modifier.height(8.dp))
+                            Text("Voice Gender Preference", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                com.example.model.VoiceGenderProfile.entries.forEach { gender ->
+                                    FilterChip(
+                                        selected = prefs.voiceGender == gender,
+                                        onClick = { onSetVoiceGender(gender) },
+                                        label = { Text(gender.label) },
+                                        modifier = Modifier.testTag("settings_voice_gender_${gender.id}")
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
                             Text("AI Natural Voice Persona", style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                com.example.voice.GeminiVoicePersona.entries.forEach { persona ->
+                                com.example.voice.GeminiVoicePersona.forGender(prefs.voiceGender).forEach { persona ->
                                     FilterChip(
                                         selected = prefs.geminiVoicePersona.equals(persona.voiceName, ignoreCase = true),
                                         onClick = { onSetAiNaturalVoice(true, persona.voiceName) },
@@ -596,6 +621,13 @@ fun SettingsCenterScreen(
                                         modifier = Modifier.testTag("voice_persona_${persona.voiceName}")
                                     )
                                 }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = onOpenVoiceStudio,
+                                modifier = Modifier.fillMaxWidth().testTag("settings_open_voice_studio_btn")
+                            ) {
+                                Text("Open Full Voice Studio")
                             }
                         }
 
@@ -754,6 +786,12 @@ fun SettingsCenterScreen(
                         ) {
                             Text("Floating AI Orb over other apps", color = palette.textPrimary)
                             Switch(checked = isFloatingActive, onCheckedChange = { onToggleFloatingOrb() })
+                        }
+                        OutlinedButton(
+                            onClick = onOpenFloatingAssistant,
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        ) {
+                            Text("Configure Floating Assistant")
                         }
 
                         Spacer(Modifier.height(10.dp))
@@ -1003,6 +1041,12 @@ fun SettingsCenterScreen(
                             Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (showDiagnostics) "Hide Diagnostics" else "Show Diagnostics")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAbout,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("settings_open_about_btn")
+                        ) {
+                            Text("About JARVIS 5.0 & Capabilities")
                         }
                         if (showDiagnostics) {
                             Spacer(Modifier.height(8.dp))

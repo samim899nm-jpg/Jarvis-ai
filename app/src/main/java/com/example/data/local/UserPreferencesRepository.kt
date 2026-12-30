@@ -14,12 +14,15 @@ import com.example.model.AccentPreset
 import com.example.model.AnimationQuality
 import com.example.model.AssistantLanguage
 import com.example.model.AssistantPersonality
+import com.example.model.RecentLaunchedApp
 import com.example.model.ThemeMode
+import com.example.model.VoiceGenderProfile
 import com.example.security.SecureCredentialStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.jarvisPrefsDataStore by preferencesDataStore(name = "jarvis_preferences")
 
@@ -30,21 +33,23 @@ data class JarvisUserPreferences(
     val userName: String = "Commander",
     // Appearance & Performance
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val accentPreset: AccentPreset = AccentPreset.EMERALD,
-    val animationQuality: AnimationQuality = AnimationQuality.LOW,
+    val accentPreset: AccentPreset = AccentPreset.HOLO_PURPLE,
+    val animationQuality: AnimationQuality = AnimationQuality.BALANCED,
     val compactChatMode: Boolean = false,
-    val liteModeEnabled: Boolean = true,
+    val liteModeEnabled: Boolean = false,
+    val splashEnabled: Boolean = true,
     // Voice & Personality
     val personality: AssistantPersonality = AssistantPersonality.PROFESSIONAL,
     val language: AssistantLanguage = AssistantLanguage.AUTO,
+    val voiceGender: VoiceGenderProfile = VoiceGenderProfile.FEMALE,
     val voiceName: String = "",
-    val voicePitch: Float = 1.08f,
+    val voicePitch: Float = 1.06f,
     val voiceSpeed: Float = 1.0f,
-    val voiceVolume: Float = 0.92f,
+    val voiceVolume: Float = 0.94f,
     val externalTtsUrl: String = "",
     val aiNaturalVoiceEnabled: Boolean = true,
     val geminiVoicePersona: String = "Aoede",
-    // Automatic Gemini Config (API key is stored exclusively encrypted in SecureCredentialStore)
+    // Automatic AI Config (API key is stored exclusively encrypted in SecureCredentialStore)
     val activeCredentialId: String = "",
     val activeDiscoveredModelName: String = "",
     val requestTimeoutSeconds: Int = 60,
@@ -67,7 +72,8 @@ data class JarvisUserPreferences(
     val confirmPermissionActions: Boolean = true,
     val confirmPersonalShareActions: Boolean = true,
     val overlayX: Int = 24,
-    val overlayY: Int = 180
+    val overlayY: Int = 180,
+    val recentLaunchedApps: List<RecentLaunchedApp> = emptyList()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -81,13 +87,15 @@ class UserPreferencesRepository(private val context: Context) {
 
         val THEME_MODE = stringPreferencesKey("v3_theme_mode")
         val IS_DARK_LEGACY = booleanPreferencesKey("is_dark_theme")
-        val ACCENT_PRESET = stringPreferencesKey("v3_accent_preset")
+        val ACCENT_PRESET = stringPreferencesKey("v5_accent_preset")
         val ANIMATION_QUALITY = stringPreferencesKey("v3_animation_quality")
         val COMPACT_CHAT_MODE = booleanPreferencesKey("v3_compact_chat")
         val LITE_MODE_ENABLED = booleanPreferencesKey("lite_mode_enabled")
+        val SPLASH_ENABLED = booleanPreferencesKey("v5_splash_enabled")
 
         val PERSONALITY = stringPreferencesKey("personality_id")
         val LANGUAGE = stringPreferencesKey("language_id")
+        val VOICE_GENDER = stringPreferencesKey("v5_voice_gender")
         val VOICE_NAME = stringPreferencesKey("voice_name")
         val VOICE_PITCH = floatPreferencesKey("voice_pitch")
         val VOICE_SPEED = floatPreferencesKey("voice_speed")
@@ -127,14 +135,17 @@ class UserPreferencesRepository(private val context: Context) {
         val OVERLAY_X = intPreferencesKey("v3_overlay_x")
         val OVERLAY_Y = intPreferencesKey("v3_overlay_y")
         val LAST_ACTIVE_SESSION_ID = longPreferencesKey("v4_last_active_session_id")
+        val RECENT_LAUNCHED_APPS_JSON = stringPreferencesKey("v5_recent_launched_apps_json")
     }
 
     val preferences: Flow<JarvisUserPreferences> = context.jarvisPrefsDataStore.data.map { p ->
         val themeMode = p[Keys.THEME_MODE]?.let { ThemeMode.fromId(it) }
             ?: if (p[Keys.IS_DARK_LEGACY] == false) ThemeMode.LIGHT else ThemeMode.DARK
-        val lite = p[Keys.LITE_MODE_ENABLED] ?: true
+        val lite = p[Keys.LITE_MODE_ENABLED] ?: false
         val animQuality = p[Keys.ANIMATION_QUALITY]?.let { AnimationQuality.fromId(it) }
             ?: if (lite) AnimationQuality.LOW else AnimationQuality.BALANCED
+        val gender = VoiceGenderProfile.fromId(p[Keys.VOICE_GENDER] ?: VoiceGenderProfile.FEMALE.id)
+        val defaultPersona = if (gender == VoiceGenderProfile.MALE) "Charon" else "Aoede"
 
         JarvisUserPreferences(
             voiceResponsesEnabled = p[Keys.VOICE_RESPONSES_ENABLED] ?: true,
@@ -142,19 +153,21 @@ class UserPreferencesRepository(private val context: Context) {
             onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false,
             userName = p[Keys.USER_NAME] ?: "Commander",
             themeMode = themeMode,
-            accentPreset = AccentPreset.fromId(p[Keys.ACCENT_PRESET] ?: AccentPreset.EMERALD.id),
+            accentPreset = AccentPreset.fromId(p[Keys.ACCENT_PRESET] ?: AccentPreset.HOLO_PURPLE.id),
             animationQuality = animQuality,
             compactChatMode = p[Keys.COMPACT_CHAT_MODE] ?: false,
             liteModeEnabled = lite,
+            splashEnabled = p[Keys.SPLASH_ENABLED] ?: true,
             personality = AssistantPersonality.fromId(p[Keys.PERSONALITY] ?: "professional"),
             language = AssistantLanguage.fromId(p[Keys.LANGUAGE] ?: "auto"),
+            voiceGender = gender,
             voiceName = p[Keys.VOICE_NAME] ?: "",
-            voicePitch = p[Keys.VOICE_PITCH] ?: 1.08f,
+            voicePitch = p[Keys.VOICE_PITCH] ?: if (gender == VoiceGenderProfile.MALE) 0.94f else 1.06f,
             voiceSpeed = p[Keys.VOICE_SPEED] ?: 1.0f,
-            voiceVolume = p[Keys.VOICE_VOLUME] ?: 0.92f,
+            voiceVolume = p[Keys.VOICE_VOLUME] ?: 0.94f,
             externalTtsUrl = p[Keys.EXTERNAL_TTS_URL] ?: "",
             aiNaturalVoiceEnabled = p[Keys.AI_NATURAL_VOICE_ENABLED] ?: true,
-            geminiVoicePersona = p[Keys.GEMINI_VOICE_PERSONA] ?: "Aoede",
+            geminiVoicePersona = p[Keys.GEMINI_VOICE_PERSONA] ?: defaultPersona,
             activeCredentialId = p[Keys.ACTIVE_CREDENTIAL_ID].orEmpty(),
             activeDiscoveredModelName = p[Keys.ACTIVE_DISCOVERED_MODEL_NAME].orEmpty(),
             requestTimeoutSeconds = (p[Keys.REQUEST_TIMEOUT_SEC] ?: 60).coerceIn(15, 120),
@@ -176,14 +189,11 @@ class UserPreferencesRepository(private val context: Context) {
             confirmPermissionActions = p[Keys.CONFIRM_PERMISSION_ACTIONS] ?: true,
             confirmPersonalShareActions = p[Keys.CONFIRM_PERSONAL_SHARE_ACTIONS] ?: true,
             overlayX = p[Keys.OVERLAY_X] ?: 24,
-            overlayY = p[Keys.OVERLAY_Y] ?: 180
+            overlayY = p[Keys.OVERLAY_Y] ?: 180,
+            recentLaunchedApps = parseRecentLaunchedApps(p[Keys.RECENT_LAUNCHED_APPS_JSON])
         )
     }
 
-    /**
-     * Migrates any legacy plaintext API keys from DataStore into Keystore-encrypted SecureCredentialStore
-     * and cleans deprecated model selection keys from DataStore.
-     */
     suspend fun migrateLegacyPlaintextKeysIfPresent(): List<StoredApiCredential> {
         var migrated = false
         context.jarvisPrefsDataStore.edit { prefs ->
@@ -270,6 +280,10 @@ class UserPreferencesRepository(private val context: Context) {
         context.jarvisPrefsDataStore.edit { it[Keys.COMPACT_CHAT_MODE] = compact }
     }
 
+    suspend fun setSplashEnabled(enabled: Boolean) {
+        context.jarvisPrefsDataStore.edit { it[Keys.SPLASH_ENABLED] = enabled }
+    }
+
     suspend fun setLiteModeEnabled(enabled: Boolean) {
         context.jarvisPrefsDataStore.edit {
             it[Keys.LITE_MODE_ENABLED] = enabled
@@ -321,13 +335,25 @@ class UserPreferencesRepository(private val context: Context) {
         context.jarvisPrefsDataStore.edit { it[Keys.PERSONALITY] = personality.id }
     }
 
+    suspend fun setVoiceGender(gender: VoiceGenderProfile, defaultPersona: String? = null) {
+        context.jarvisPrefsDataStore.edit {
+            it[Keys.VOICE_GENDER] = gender.id
+            it[Keys.VOICE_NAME] = ""
+            it[Keys.VOICE_PITCH] = if (gender == VoiceGenderProfile.MALE) 0.94f else 1.06f
+            if (!defaultPersona.isNullOrBlank()) {
+                it[Keys.GEMINI_VOICE_PERSONA] = defaultPersona
+            }
+        }
+    }
+
     suspend fun setVoicePreferences(
         language: AssistantLanguage,
         voiceName: String,
         pitch: Float,
         speed: Float,
         volume: Float,
-        externalUrl: String
+        externalUrl: String,
+        gender: VoiceGenderProfile? = null
     ) {
         context.jarvisPrefsDataStore.edit {
             it[Keys.LANGUAGE] = language.id
@@ -336,6 +362,7 @@ class UserPreferencesRepository(private val context: Context) {
             it[Keys.VOICE_SPEED] = speed.coerceIn(0.6f, 1.8f)
             it[Keys.VOICE_VOLUME] = volume.coerceIn(0f, 1f)
             it[Keys.EXTERNAL_TTS_URL] = externalUrl.trim()
+            if (gender != null) it[Keys.VOICE_GENDER] = gender.id
         }
     }
 
@@ -394,6 +421,22 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun recordLaunchedApp(packageName: String, appName: String) {
+        if (packageName.isBlank() || packageName == context.packageName) return
+        context.jarvisPrefsDataStore.edit { prefs ->
+            val current = parseRecentLaunchedApps(prefs[Keys.RECENT_LAUNCHED_APPS_JSON])
+                .filterNot { it.packageName.equals(packageName, ignoreCase = true) }
+            val updated = listOf(RecentLaunchedApp(packageName, appName, System.currentTimeMillis())) + current.take(9)
+            prefs[Keys.RECENT_LAUNCHED_APPS_JSON] = encodeRecentLaunchedApps(updated)
+        }
+    }
+
+    suspend fun getRecentLaunchedAppsSnapshot(): List<RecentLaunchedApp> {
+        return runCatching {
+            parseRecentLaunchedApps(context.jarvisPrefsDataStore.data.first()[Keys.RECENT_LAUNCHED_APPS_JSON])
+        }.getOrDefault(emptyList())
+    }
+
     fun isPermissionOnboardingCompleted(): Boolean = credentialStore.isPermissionOnboardingCompleted()
 
     fun setPermissionOnboardingCompleted(completed: Boolean) {
@@ -428,5 +471,37 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun resetAllPreferences() {
         credentialStore.clearAll()
         context.jarvisPrefsDataStore.edit { it.clear() }
+    }
+
+    private fun parseRecentLaunchedApps(raw: String?): List<RecentLaunchedApp> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val pkg = obj.optString("pkg").trim()
+                    val name = obj.optString("name").trim()
+                    val ts = obj.optLong("ts", 0L)
+                    if (pkg.isNotBlank() && name.isNotBlank()) {
+                        add(RecentLaunchedApp(pkg, name, ts))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeRecentLaunchedApps(list: List<RecentLaunchedApp>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("pkg", item.packageName)
+                    put("name", item.appName)
+                    put("ts", item.launchedAtMs)
+                }
+            )
+        }
+        return arr.toString()
     }
 }

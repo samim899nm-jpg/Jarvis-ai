@@ -103,6 +103,17 @@ data class ReminderEntity(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "notes")
+data class NoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val content: String,
+    val isPinned: Boolean = false,
+    val isChecklistDone: Boolean = false,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface ActionLogDao {
     @Query("SELECT * FROM action_logs ORDER BY timestamp DESC LIMIT :limit")
@@ -276,6 +287,30 @@ interface ReminderDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface NoteDao {
+    @Query("SELECT * FROM notes ORDER BY isPinned DESC, updatedAtMs DESC")
+    fun observeNotes(): Flow<List<NoteEntity>>
+
+    @Query("SELECT * FROM notes WHERE title LIKE '%' || :query || '%' OR content LIKE '%' || :query || '%' ORDER BY isPinned DESC, updatedAtMs DESC")
+    fun searchNotes(query: String): Flow<List<NoteEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(note: NoteEntity): Long
+
+    @Query("UPDATE notes SET isPinned = :pinned, updatedAtMs = :now WHERE id = :id")
+    suspend fun setPinned(id: Long, pinned: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE notes SET isChecklistDone = :done, updatedAtMs = :now WHERE id = :id")
+    suspend fun setChecklistDone(id: Long, done: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM notes")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         ActionLogEntity::class,
@@ -285,9 +320,10 @@ interface ReminderDao {
         CodingProjectEntity::class,
         ProjectFileEntity::class,
         UsageSessionEntity::class,
-        ReminderEntity::class
+        ReminderEntity::class,
+        NoteEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -297,6 +333,7 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun codingProjectDao(): CodingProjectDao
     abstract fun usageSessionDao(): UsageSessionDao
     abstract fun reminderDao(): ReminderDao
+    abstract fun noteDao(): NoteDao
 
     companion object {
         @Volatile
@@ -319,6 +356,24 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `notes` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `isPinned` INTEGER NOT NULL,
+                        `isChecklistDone` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -326,7 +381,7 @@ abstract class JarvisDatabase : RoomDatabase() {
                     JarvisDatabase::class.java,
                     "jarvis_control.db"
                 )
-                    .addMigrations(MIGRATION_5_6)
+                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

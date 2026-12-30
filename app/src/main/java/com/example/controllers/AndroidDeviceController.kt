@@ -4,24 +4,91 @@ import android.content.Context
 import android.media.AudioManager
 import android.provider.Settings
 import android.view.KeyEvent
+import com.example.data.local.JarvisDatabase
+import com.example.data.local.NoteEntity
+import com.example.data.local.UserPreferencesRepository
 import com.example.model.AllowlistedActionId
 import com.example.model.ContactItem
 import com.example.model.ExecutionOutcome
 import com.example.model.InstalledAppInfo
+import com.example.model.RecentLaunchedApp
 import com.example.model.StructuredAction
 import com.example.model.VerificationStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 class AndroidDeviceController(
     context: Context,
     private val telemetryProvider: DeviceTelemetryProvider
 ) {
-    private val appController = AppAndMediaController(context)
-    private val systemController = SettingsAndCommsController(context, telemetryProvider, appController)
+    private val appContext = context.applicationContext
+    private val prefsRepo = UserPreferencesRepository(appContext)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appController = AppAndMediaController(appContext).apply {
+        onAppLaunched = { pkg, name ->
+            ioScope.launch { prefsRepo.recordLaunchedApp(pkg, name) }
+        }
+    }
+    private val systemController = SettingsAndCommsController(appContext, telemetryProvider, appController)
+
+    var onOpenNotesScreen: (() -> Unit)? = null
 
     fun executeAction(action: StructuredAction): ExecutionOutcome {
         val params = action.parameters
         return when (action.actionId) {
             AllowlistedActionId.OPEN_APP -> appController.launchAppByName(params["appName"].orEmpty())
+            AllowlistedActionId.OPEN_LAST_APP -> {
+                val recent = runCatching { runBlocking(Dispatchers.IO) { prefsRepo.getRecentLaunchedAppsSnapshot() } }
+                    .getOrDefault(emptyList())
+                appController.launchLastUsedApp(recent)
+            }
+            AllowlistedActionId.OPEN_ANOTHER_BROWSER -> {
+                val recent = runCatching { runBlocking(Dispatchers.IO) { prefsRepo.getRecentLaunchedAppsSnapshot() } }
+                    .getOrDefault(emptyList())
+                appController.openAnotherBrowser(recent)
+            }
+            AllowlistedActionId.SEARCH_IN_BROWSER -> {
+                val query = params["query"].orEmpty().ifBlank { "latest news" }
+                val browser = params["browser"].orEmpty()
+                val targetUrl = if (query.startsWith("http://", true) || query.startsWith("https://", true) ||
+                    (query.contains(".") && !query.contains(" "))
+                ) {
+                    query
+                } else {
+                    "https://www.google.com/search?q=${android.net.Uri.encode(query)}"
+                }
+                appController.openUrlInBrowser(targetUrl, browser)
+            }
+            AllowlistedActionId.CREATE_NOTE -> {
+                val title = params["title"].orEmpty().ifBlank { "Quick Note" }
+                val content = params["content"].orEmpty().ifBlank { title }
+                val db = JarvisDatabase.getInstance(appContext)
+                ioScope.launch {
+                    db.noteDao().upsert(NoteEntity(title = title.take(80), content = content))
+                }
+                ExecutionOutcome(
+                    actionId = AllowlistedActionId.CREATE_NOTE.name,
+                    title = "Note Saved",
+                    detail = "Saved note: \"$content\".",
+                    verificationStatus = VerificationStatus.VERIFIED,
+                    verifiedValue = title,
+                    spokenResponse = "I saved your note: $content."
+                )
+            }
+            AllowlistedActionId.OPEN_NOTES -> {
+                onOpenNotesScreen?.invoke()
+                ExecutionOutcome(
+                    actionId = AllowlistedActionId.OPEN_NOTES.name,
+                    title = "Notes Workspace",
+                    detail = "Opened your saved notes workspace.",
+                    verificationStatus = VerificationStatus.VERIFIED,
+                    spokenResponse = "Opening your notes."
+                )
+            }
+            AllowlistedActionId.DISMISS_ALARM -> appController.dismissAlarm()
             AllowlistedActionId.SEARCH_APPS -> appController.searchApps(params["query"].orEmpty())
             AllowlistedActionId.GO_HOME -> appController.goHome()
             AllowlistedActionId.OPEN_RECENTS -> appController.openRecents()
@@ -194,11 +261,19 @@ class AndroidDeviceController(
         )
     }
 
-    fun loadInstalledApps(): List<InstalledAppInfo> = appController.loadInstalledApps()
+    fun loadInstalledApps(includeDisabledKnown: Boolean = false): List<InstalledAppInfo> =
+        appController.loadInstalledApps(includeDisabledKnown)
+    fun discoverBrowsers(): List<InstalledAppInfo> = appController.discoverBrowsers()
     fun resolveAppTarget(rawQuery: String): AppAndMediaController.ResolvedAppTarget? =
         appController.resolveAppTarget(rawQuery)
+    fun resolveAppWithCandidates(rawQuery: String): AppCandidateResolution =
+        appController.resolveAppWithCandidates(rawQuery)
+    fun openUrlInBrowser(url: String, browserQueryOrPackage: String? = null) =
+        appController.openUrlInBrowser(url, browserQueryOrPackage)
     fun launchPackage(packageName: String, displayName: String? = null) =
         appController.launchPackage(packageName, displayName)
+    fun launchLastUsedApp(recentApps: List<RecentLaunchedApp>) =
+        appController.launchLastUsedApp(recentApps)
     fun openAppSettings(packageName: String) = appController.openAppSettings(packageName)
     fun openOwnAppInfo() = appController.openOwnAppInfo()
     fun performAccessibilityAction(kind: String) = appController.performAccessibilityAction(kind)
@@ -211,6 +286,7 @@ class AndroidDeviceController(
     fun setFlashlight(enable: Boolean) = systemController.setFlashlight(enable)
     fun openSystemSettingsAction(action: String) = systemController.openSystemSettingsAction(action)
     fun loadContacts(query: String = ""): List<ContactItem> = systemController.loadContacts(query)
+    fun findMatchingContacts(query: String): List<ContactItem> = systemController.findMatchingContacts(query)
     fun callTarget(target: String) = systemController.callTarget(target)
     fun prepareSmsComposer(phone: String, body: String) = systemController.prepareSmsComposer(phone, body)
     fun sendSmsDirectly(phone: String, body: String) = systemController.sendSmsDirectly(phone, body)

@@ -15,6 +15,8 @@ enum class ActionCategory {
 enum class AllowlistedActionId {
     // 1. Application Control
     OPEN_APP,
+    OPEN_LAST_APP,
+    OPEN_ANOTHER_BROWSER,
     SEARCH_APPS,
     GO_HOME,
     OPEN_RECENTS,
@@ -59,8 +61,12 @@ enum class AllowlistedActionId {
     SEARCH_YOUTUBE,
     OPEN_WEBSITE,
     WEB_SEARCH,
+    SEARCH_IN_BROWSER,
     GET_BATTERY_STATUS,
     SET_ALARM,
+    DISMISS_ALARM,
+    CREATE_NOTE,
+    OPEN_NOTES,
     OPEN_CAMERA,
     DEVICE_STATUS_REPORT,
 
@@ -90,6 +96,15 @@ enum class VerificationStatus {
     RESTRICTED_BY_OS,
     BLOCKED,
     FAILED
+}
+
+enum class CallState(val label: String) {
+    IDLE("Ready"),
+    CONNECTING("Connecting"),
+    LISTENING("Listening"),
+    THINKING("Thinking"),
+    SPEAKING("Speaking"),
+    ENDING("Ending")
 }
 
 data class StructuredAction(
@@ -177,7 +192,37 @@ data class InstalledAppInfo(
     val versionCode: Long,
     val targetSdk: Int,
     val isSystemApp: Boolean,
-    val iconBitmap: Bitmap?
+    val iconBitmap: Bitmap?,
+    val launchActivityName: String = "",
+    val isEnabled: Boolean = true,
+    val isBrowser: Boolean = false,
+    val categoryLabel: String = "App"
+)
+
+data class RecentLaunchedApp(
+    val packageName: String,
+    val appName: String,
+    val launchedAtMs: Long
+)
+
+data class AppDisambiguationState(
+    val query: String,
+    val reason: String,
+    val candidates: List<InstalledAppInfo>
+)
+
+data class ContactDisambiguationState(
+    val query: String,
+    val mode: String, // "call" | "sms"
+    val bodyText: String = "",
+    val candidates: List<ContactItem>
+)
+
+data class WebSearchResult(
+    val title: String,
+    val url: String,
+    val snippet: String,
+    val source: String
 )
 
 data class ContactItem(

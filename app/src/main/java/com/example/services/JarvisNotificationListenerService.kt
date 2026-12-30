@@ -102,5 +102,15 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         fun requestRefresh() {
             instance?.refreshNotifications()
         }
+
+        fun dismissNotification(key: String) {
+            runCatching { instance?.cancelNotification(key) }
+            instance?.refreshNotifications()
+        }
+
+        fun clearAllNotifications() {
+            runCatching { instance?.cancelAllNotifications() }
+            instance?.refreshNotifications()
+        }
     }
 }

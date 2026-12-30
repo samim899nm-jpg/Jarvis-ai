@@ -19,22 +19,35 @@ import android.view.KeyEvent
 import com.example.model.AllowlistedActionId
 import com.example.model.ExecutionOutcome
 import com.example.model.InstalledAppInfo
+import com.example.model.RecentLaunchedApp
 import com.example.model.VerificationStatus
 import com.example.services.JarvisAccessibilityService
+
+sealed class AppCandidateResolution {
+    data class SingleMatch(val app: InstalledAppInfo, val launchIntent: Intent) : AppCandidateResolution()
+    data class AmbiguousMatches(val query: String, val candidates: List<InstalledAppInfo>) : AppCandidateResolution()
+    data class DisabledApp(val app: InstalledAppInfo) : AppCandidateResolution()
+    data class NotFound(val query: String) : AppCandidateResolution()
+}
 
 class AppAndMediaController(
     private val context: Context
 ) {
 
-    fun loadInstalledApps(): List<InstalledAppInfo> {
+    var onAppLaunched: ((packageName: String, appName: String) -> Unit)? = null
+
+    fun loadInstalledApps(includeDisabledKnown: Boolean = false): List<InstalledAppInfo> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val flags = if (includeDisabledKnown) PackageManager.MATCH_DISABLED_COMPONENTS else 0
         val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
         } else {
             @Suppress("DEPRECATION")
-            pm.queryIntentActivities(intent, 0)
+            pm.queryIntentActivities(intent, flags)
         }
+
+        val browserPackages = discoverBrowserPackages()
 
         return resolveInfos
             .distinctBy { it.activityInfo.packageName }
@@ -57,7 +70,20 @@ class AppAndMediaController(
                     else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
                 } else 0L
                 val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                val enabledState = runCatching { pm.getApplicationEnabledSetting(pkg) }
+                    .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                val isEnabled = appInfo.enabled &&
+                    enabledState != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
+                    enabledState != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
                 val iconBmp = runCatching { drawableToBitmap(info.loadIcon(pm)) }.getOrNull()
+                val isBrowser = browserPackages.contains(pkg)
+                val categoryLabel = when {
+                    isBrowser -> "Browser"
+                    pkg.contains("whatsapp") || pkg.contains("telegram") || pkg.contains("messaging") || pkg.contains("orca") -> "Messaging"
+                    pkg.contains("youtube") || pkg.contains("spotify") || pkg.contains("music") || pkg.contains("photos") || pkg.contains("gallery") -> "Media"
+                    isSystem -> "System"
+                    else -> "App"
+                }
 
                 InstalledAppInfo(
                     appName = label,
@@ -66,43 +92,109 @@ class AppAndMediaController(
                     versionCode = vCode,
                     targetSdk = appInfo.targetSdkVersion,
                     isSystemApp = isSystem,
-                    iconBitmap = iconBmp
+                    iconBitmap = iconBmp,
+                    launchActivityName = info.activityInfo.name.orEmpty(),
+                    isEnabled = isEnabled,
+                    isBrowser = isBrowser,
+                    categoryLabel = categoryLabel
                 )
             }
             .sortedBy { it.appName.lowercase() }
     }
 
+    fun discoverBrowserPackages(): Set<String> {
+        val pm = context.packageManager
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(webIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(webIntent, PackageManager.MATCH_ALL)
+        }
+        return resolved.map { it.activityInfo.packageName }.toSet()
+    }
+
+    fun discoverBrowsers(): List<InstalledAppInfo> {
+        val browserPkgs = discoverBrowserPackages()
+        return loadInstalledApps().filter { it.isBrowser || browserPkgs.contains(it.packageName) }
+    }
+
+    fun getDefaultBrowserPackage(): String? {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+        val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        val pkg = res?.activityInfo?.packageName ?: return null
+        return if (pkg == "android" || pkg.contains("resolver")) null else pkg
+    }
+
+    fun resolveBrowserByName(query: String): InstalledAppInfo? {
+        val norm = normalizeAppQuery(query)
+        val browsers = discoverBrowsers()
+        if (browsers.isEmpty()) return null
+        return browsers.firstOrNull { it.appName.equals(norm, ignoreCase = true) }
+            ?: browsers.firstOrNull { it.appName.lowercase().contains(norm) || it.packageName.lowercase().contains(norm) }
+            ?: when {
+                norm.contains("chrome") -> browsers.firstOrNull { it.packageName.contains("chrome") }
+                norm.contains("firefox") -> browsers.firstOrNull { it.packageName.contains("firefox") }
+                norm.contains("brave") -> browsers.firstOrNull { it.packageName.contains("brave") }
+                norm.contains("edge") -> browsers.firstOrNull { it.packageName.contains("emmx") || it.appName.contains("Edge", true) }
+                norm.contains("opera") -> browsers.firstOrNull { it.packageName.contains("opera") }
+                norm.contains("samsung") -> browsers.firstOrNull { it.packageName.contains("sbrowser") }
+                else -> null
+            }
+    }
+
     fun launchPackage(packageName: String, displayName: String? = null): ExecutionOutcome {
-        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+        val pm = context.packageManager
+        val pkgAppInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(packageName, 0)
+            }
+        }.getOrNull()
+
+        if (pkgAppInfo != null && !pkgAppInfo.enabled) {
+            val label = displayName ?: pm.getApplicationLabel(pkgAppInfo).toString()
+            return ExecutionOutcome(
+                actionId = AllowlistedActionId.OPEN_APP.name,
+                title = "$label Is Disabled",
+                detail = "$label ($packageName) is currently disabled in Android Settings.",
+                verificationStatus = VerificationStatus.FAILED,
+                spokenResponse = "$label is installed but disabled in Android Settings.",
+                fallbackSettingsAction = Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+            )
+        }
+
+        val intent = pm.getLaunchIntentForPackage(packageName)
         return if (intent != null) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching {
-                context.startActivity(intent)
-                val name = displayName ?: packageName
-                ExecutionOutcome(
-                    actionId = AllowlistedActionId.OPEN_APP.name,
-                    title = "Launched $name",
-                    detail = "Started $name ($packageName).",
-                    verificationStatus = VerificationStatus.VERIFIED,
-                    verifiedValue = packageName,
-                    spokenResponse = "Opening $name."
-                )
-            }.getOrElse { e ->
-                ExecutionOutcome(
-                    actionId = AllowlistedActionId.OPEN_APP.name,
-                    title = "Launch Failed",
-                    detail = e.localizedMessage ?: "Unable to launch $packageName.",
-                    verificationStatus = VerificationStatus.FAILED,
-                    spokenResponse = "I couldn't launch that application."
-                )
+            val name = displayName ?: pkgAppInfo?.let { pm.getApplicationLabel(it).toString() } ?: packageName
+            val outcome = startSafeActivity(
+                actionId = AllowlistedActionId.OPEN_APP.name,
+                intent = intent,
+                title = "Launched $name",
+                detail = "Started $name ($packageName).",
+                status = VerificationStatus.VERIFIED,
+                spoken = "Opening $name."
+            )
+            if (outcome.verificationStatus == VerificationStatus.VERIFIED) {
+                onAppLaunched?.invoke(packageName, name)
             }
+            outcome
         } else {
             ExecutionOutcome(
                 actionId = AllowlistedActionId.OPEN_APP.name,
                 title = "App Not Launchable",
                 detail = "No launcher activity found for $packageName.",
                 verificationStatus = VerificationStatus.FAILED,
-                spokenResponse = "That app is not installed or cannot be launched."
+                spokenResponse = "That application is not installed or has no launchable screen."
             )
         }
     }
@@ -113,81 +205,142 @@ class AppAndMediaController(
         val launchIntent: Intent
     )
 
-    fun resolveAppTarget(rawQuery: String): ResolvedAppTarget? {
+    fun resolveAppWithCandidates(rawQuery: String): AppCandidateResolution {
         val cleaned = normalizeAppQuery(rawQuery)
-        if (cleaned.isBlank()) return null
+        if (cleaned.isBlank()) return AppCandidateResolution.NotFound(rawQuery)
 
-        val apps = loadInstalledApps()
-        val directMatch = apps.firstOrNull { it.appName.equals(cleaned, ignoreCase = true) }
-            ?: apps.firstOrNull { it.appName.startsWith(cleaned, ignoreCase = true) }
-            ?: apps.firstOrNull { it.appName.contains(cleaned, ignoreCase = true) }
-            ?: run {
-                val tokens = cleaned.split(' ').filter { it.length >= 2 }
-                if (tokens.isNotEmpty()) {
-                    apps.firstOrNull { info ->
-                        val labelLower = info.appName.lowercase()
-                        tokens.all { tok -> labelLower.contains(tok) }
-                    } ?: apps.firstOrNull { info ->
-                        val labelLower = info.appName.lowercase()
-                        tokens.any { tok -> tok.length >= 4 && labelLower.contains(tok) }
-                    }
-                } else null
-            }
+        val apps = loadInstalledApps(includeDisabledKnown = true)
+        val enabledApps = apps.filter { it.isEnabled }
+        val disabledMatches = apps.filter { !it.isEnabled && (it.appName.equals(cleaned, true) || it.appName.contains(cleaned, true)) }
 
-        if (directMatch != null) {
-            val intent = context.packageManager.getLaunchIntentForPackage(directMatch.packageName)
+        // 1. Exact case-insensitive match
+        val exact = enabledApps.filter { it.appName.equals(cleaned, ignoreCase = true) }
+        if (exact.size == 1) {
+            val intent = context.packageManager.getLaunchIntentForPackage(exact.first().packageName)
             if (intent != null) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                return ResolvedAppTarget(directMatch.appName, directMatch.packageName, intent)
+                return AppCandidateResolution.SingleMatch(exact.first(), intent)
             }
+        } else if (exact.size > 1) {
+            return AppCandidateResolution.AmbiguousMatches(rawQuery, exact)
         }
 
-        // Known alias -> package names & label synonyms
+        // 2. Prefix or token match across all visible installed apps
+        val tokens = cleaned.split(' ').filter { it.length >= 2 }
+        val candidates = enabledApps.filter { info ->
+            val labelLower = info.appName.lowercase()
+            labelLower.startsWith(cleaned) ||
+                labelLower.contains(cleaned) ||
+                (tokens.isNotEmpty() && tokens.all { tok -> labelLower.contains(tok) })
+        }
+
+        if (candidates.size == 1) {
+            val match = candidates.first()
+            val intent = context.packageManager.getLaunchIntentForPackage(match.packageName)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return AppCandidateResolution.SingleMatch(match, intent)
+            }
+        } else if (candidates.size > 1) {
+            // If there's an exact single prefix/alias priority or multiple real alternatives, ask user if truly ambiguous
+            val startsWithMatches = candidates.filter { it.appName.lowercase().startsWith(cleaned) }
+            if (startsWithMatches.size == 1 && cleaned.length >= 4) {
+                val match = startsWithMatches.first()
+                val intent = context.packageManager.getLaunchIntentForPackage(match.packageName)
+                if (intent != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    return AppCandidateResolution.SingleMatch(match, intent)
+                }
+            }
+            return AppCandidateResolution.AmbiguousMatches(rawQuery, candidates.take(8))
+        }
+
+        // 3. Alias table lookup (including multilingual synonyms normalized above)
         for (alias in APP_ALIAS_TABLE) {
             if (alias.keywords.any { kw -> cleaned == kw || cleaned.contains(kw) }) {
+                val matchingInstalled = enabledApps.filter { app ->
+                    alias.packages.contains(app.packageName) ||
+                        alias.labelHints.any { hint -> app.appName.lowercase().contains(hint) }
+                }
+                if (matchingInstalled.size > 1 && alias.packages.size > 1) {
+                    // Check if user specifically named one package or if multiple browsers/galleries exist
+                    val exactPkgHit = matchingInstalled.firstOrNull { app ->
+                        app.appName.equals(cleaned, true)
+                    }
+                    if (exactPkgHit != null) {
+                        val intent = context.packageManager.getLaunchIntentForPackage(exactPkgHit.packageName)
+                        if (intent != null) {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            return AppCandidateResolution.SingleMatch(exactPkgHit, intent)
+                        }
+                    }
+                    if (cleaned == "browser" || cleaned == "internet" || cleaned == "gallery" || cleaned == "camera") {
+                        return AppCandidateResolution.AmbiguousMatches(rawQuery, matchingInstalled.take(8))
+                    }
+                }
                 for (pkg in alias.packages) {
                     val intent = context.packageManager.getLaunchIntentForPackage(pkg)
                     if (intent != null) {
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        val label = apps.firstOrNull { it.packageName == pkg }?.appName ?: alias.displayName
-                        return ResolvedAppTarget(label, pkg, intent)
+                        val info = enabledApps.firstOrNull { it.packageName == pkg }
+                            ?: InstalledAppInfo(
+                                appName = alias.displayName,
+                                packageName = pkg,
+                                versionName = "1.0",
+                                versionCode = 0L,
+                                targetSdk = 0,
+                                isSystemApp = false,
+                                iconBitmap = null
+                            )
+                        return AppCandidateResolution.SingleMatch(info, intent)
                     }
                 }
-                val labelMatch = apps.firstOrNull { info ->
-                    val lbl = info.appName.lowercase()
-                    alias.labelHints.any { hint -> lbl.contains(hint) }
-                }
-                if (labelMatch != null) {
-                    val intent = context.packageManager.getLaunchIntentForPackage(labelMatch.packageName)
+                if (matchingInstalled.isNotEmpty()) {
+                    val pick = matchingInstalled.first()
+                    val intent = context.packageManager.getLaunchIntentForPackage(pick.packageName)
                     if (intent != null) {
                         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        return ResolvedAppTarget(labelMatch.appName, labelMatch.packageName, intent)
-                    }
-                }
-                if (alias.category != null) {
-                    val catIntent = runCatching {
-                        Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, alias.category).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                    }.getOrNull()
-                    if (catIntent != null && catIntent.resolveActivity(context.packageManager) != null) {
-                        return ResolvedAppTarget(alias.displayName, alias.category, catIntent)
+                        return AppCandidateResolution.SingleMatch(pick, intent)
                     }
                 }
             }
         }
 
-        // Finally try package-name substring match (e.g. "vending", "chrome", "telegram")
-        val pkgMatch = apps.firstOrNull { it.packageName.lowercase().contains(cleaned.replace(" ", "")) }
-        if (pkgMatch != null) {
-            val intent = context.packageManager.getLaunchIntentForPackage(pkgMatch.packageName)
+        // 4. Package substring fallback
+        val pkgMatch = enabledApps.filter { it.packageName.lowercase().contains(cleaned.replace(" ", "")) }
+        if (pkgMatch.size == 1) {
+            val intent = context.packageManager.getLaunchIntentForPackage(pkgMatch.first().packageName)
             if (intent != null) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                return ResolvedAppTarget(pkgMatch.appName, pkgMatch.packageName, intent)
+                return AppCandidateResolution.SingleMatch(pkgMatch.first(), intent)
             }
+        } else if (pkgMatch.size > 1) {
+            return AppCandidateResolution.AmbiguousMatches(rawQuery, pkgMatch.take(8))
         }
 
-        return null
+        // 5. Disabled app notice
+        if (disabledMatches.isNotEmpty()) {
+            return AppCandidateResolution.DisabledApp(disabledMatches.first())
+        }
+
+        return AppCandidateResolution.NotFound(rawQuery)
+    }
+
+    fun resolveAppTarget(rawQuery: String): ResolvedAppTarget? {
+        return when (val res = resolveAppWithCandidates(rawQuery)) {
+            is AppCandidateResolution.SingleMatch -> ResolvedAppTarget(
+                appName = res.app.appName,
+                packageName = res.app.packageName,
+                launchIntent = res.launchIntent
+            )
+            is AppCandidateResolution.AmbiguousMatches -> {
+                val first = res.candidates.firstOrNull() ?: return null
+                val intent = context.packageManager.getLaunchIntentForPackage(first.packageName) ?: return null
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ResolvedAppTarget(first.appName, first.packageName, intent)
+            }
+            else -> null
+        }
     }
 
     fun launchAppByName(nameQuery: String): ExecutionOutcome {
@@ -218,39 +371,148 @@ class AppAndMediaController(
             "youtube", "yt" -> return openYouTube()
         }
 
-        val resolved = resolveAppTarget(nameQuery)
-        if (resolved != null) {
-            return startSafeActivity(
-                actionId = AllowlistedActionId.OPEN_APP.name,
-                intent = resolved.launchIntent,
-                title = "Launched ${resolved.appName}",
-                detail = "Started ${resolved.appName} (${resolved.packageName}).",
-                status = VerificationStatus.VERIFIED,
-                spoken = "Opening ${resolved.appName}."
-            )
+        return when (val resolution = resolveAppWithCandidates(nameQuery)) {
+            is AppCandidateResolution.SingleMatch -> {
+                val outcome = startSafeActivity(
+                    actionId = AllowlistedActionId.OPEN_APP.name,
+                    intent = resolution.launchIntent,
+                    title = "Launched ${resolution.app.appName}",
+                    detail = "Started ${resolution.app.appName} (${resolution.app.packageName}).",
+                    status = VerificationStatus.VERIFIED,
+                    spoken = "Opening ${resolution.app.appName}."
+                )
+                if (outcome.verificationStatus == VerificationStatus.VERIFIED) {
+                    onAppLaunched?.invoke(resolution.app.packageName, resolution.app.appName)
+                }
+                outcome
+            }
+            is AppCandidateResolution.AmbiguousMatches -> {
+                val first = resolution.candidates.first()
+                // Still return confirmation-needed outcome so UI can present the disambiguation picker
+                val names = resolution.candidates.joinToString(", ") { it.appName }
+                ExecutionOutcome(
+                    actionId = AllowlistedActionId.OPEN_APP.name,
+                    title = "Select Application",
+                    detail = "Multiple installed apps matched \"${nameQuery.trim()}\": $names. Choose which one to open.",
+                    verificationStatus = VerificationStatus.CONFIRMATION_REQUIRED,
+                    verifiedValue = resolution.candidates.joinToString("|") { it.packageName },
+                    spokenResponse = "Multiple apps matched ${first.appName}. Please choose which application to open."
+                )
+            }
+            is AppCandidateResolution.DisabledApp -> {
+                ExecutionOutcome(
+                    actionId = AllowlistedActionId.OPEN_APP.name,
+                    title = "${resolution.app.appName} Is Disabled",
+                    detail = "${resolution.app.appName} (${resolution.app.packageName}) is disabled on this device.",
+                    verificationStatus = VerificationStatus.FAILED,
+                    spokenResponse = "${resolution.app.appName} is disabled and cannot be launched.",
+                    fallbackSettingsAction = Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                )
+            }
+            is AppCandidateResolution.NotFound -> {
+                ExecutionOutcome(
+                    actionId = AllowlistedActionId.OPEN_APP.name,
+                    title = "Application Not Found",
+                    detail = "No installed app matched \"${nameQuery.trim()}\". You can install or search it on Play Store.",
+                    verificationStatus = VerificationStatus.FAILED,
+                    spokenResponse = "I couldn't find an installed app named ${nameQuery.trim()}."
+                )
+            }
         }
-
-        return ExecutionOutcome(
-            actionId = AllowlistedActionId.OPEN_APP.name,
-            title = "Application Not Found",
-            detail = "No installed app matched \"${nameQuery.trim()}\". You can ask Jarvis to search it on Play Store.",
-            verificationStatus = VerificationStatus.FAILED,
-            spokenResponse = "I couldn't find an installed app named ${nameQuery.trim()}."
-        )
     }
 
-    private fun normalizeAppQuery(raw: String): String {
-        return raw.trim()
-            .lowercase()
-            .replace(Regex("^(the|my|amar|amr|please|kindly|ekto|ektu)\\s+"), "")
-            .replace(Regex("\\s+(app|application|ta|ti|bhai|please)$"), "")
+    fun launchLastUsedApp(recentApps: List<RecentLaunchedApp>): ExecutionOutcome {
+        val last = recentApps.firstOrNull { it.packageName != context.packageName }
+            ?: return ExecutionOutcome(
+                actionId = AllowlistedActionId.OPEN_LAST_APP.name,
+                title = "No Recent App History",
+                detail = "Launch an app through JARVIS first so it can remember your recent external application.",
+                verificationStatus = VerificationStatus.FAILED,
+                spokenResponse = "I don't have a previously launched app recorded yet."
+            )
+        return launchPackage(last.packageName, last.appName)
+    }
+
+    fun openAnotherBrowser(recentApps: List<RecentLaunchedApp>): ExecutionOutcome {
+        val browsers = discoverBrowsers().filter { it.isEnabled }
+        if (browsers.isEmpty()) {
+            return ExecutionOutcome(
+                actionId = AllowlistedActionId.OPEN_ANOTHER_BROWSER.name,
+                title = "No Browser Found",
+                detail = "No launchable web browser was discovered on this device.",
+                verificationStatus = VerificationStatus.FAILED,
+                spokenResponse = "I couldn't find another browser installed on this device."
+            )
+        }
+        val defaultPkg = getDefaultBrowserPackage()
+        val recentBrowserPkg = recentApps.firstOrNull { r -> browsers.any { it.packageName == r.packageName } }?.packageName
+        val excludePkg = recentBrowserPkg ?: defaultPkg
+        val alternatives = browsers.filterNot { it.packageName == excludePkg }
+        val target = alternatives.firstOrNull() ?: browsers.first()
+        return if (alternatives.size > 1) {
+            ExecutionOutcome(
+                actionId = AllowlistedActionId.OPEN_ANOTHER_BROWSER.name,
+                title = "Choose Another Browser",
+                detail = "Available browsers: ${alternatives.joinToString(", ") { it.appName }}.",
+                verificationStatus = VerificationStatus.CONFIRMATION_REQUIRED,
+                verifiedValue = alternatives.joinToString("|") { it.packageName },
+                spokenResponse = "Which browser would you like to open? ${alternatives.joinToString(", ") { it.appName }}."
+            )
+        } else {
+            launchPackage(target.packageName, target.appName)
+        }
+    }
+
+    fun openUrlInBrowser(url: String, browserQueryOrPackage: String? = null): ExecutionOutcome {
+        val resolvedUrl = when {
+            url.startsWith("http://", true) || url.startsWith("https://", true) -> url
+            url.contains(".") && !url.contains(" ") -> "https://$url"
+            else -> "https://www.google.com/search?q=${Uri.encode(url)}"
+        }
+        val targetBrowser = browserQueryOrPackage?.takeIf { it.isNotBlank() }?.let { q ->
+            discoverBrowsers().firstOrNull { it.packageName.equals(q, true) } ?: resolveBrowserByName(q)
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(resolvedUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (targetBrowser != null) {
+                setPackage(targetBrowser.packageName)
+            }
+        }
+        val browserName = targetBrowser?.appName ?: "browser"
+        val outcome = startSafeActivity(
+            actionId = AllowlistedActionId.OPEN_WEBSITE.name,
+            intent = intent,
+            title = "Opened in $browserName",
+            detail = "Opened $resolvedUrl in $browserName.",
+            status = VerificationStatus.VERIFIED,
+            spoken = "Opening link in $browserName."
+        )
+        if (outcome.verificationStatus == VerificationStatus.VERIFIED && targetBrowser != null) {
+            onAppLaunched?.invoke(targetBrowser.packageName, targetBrowser.appName)
+        }
+        return outcome
+    }
+
+    internal fun normalizeAppQuery(raw: String): String {
+        var text = raw.trim().lowercase()
+        // Translate common Bengali & Hindi script app names into canonical searchable terms
+        MULTILINGUAL_APP_PHONETICS.forEach { (nativeWord, latin) ->
+            if (text.contains(nativeWord)) {
+                text = text.replace(nativeWord, latin)
+            }
+        }
+        return text
+            .replace(Regex("^(the|my|amar|amr|please|kindly|ekto|ektu|mera|meri)\\s+"), "")
+            .replace(Regex("\\s+(app|application|ta|ti|bhai|please|kholo|kor|koro)$"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
 
     fun searchApps(query: String): ExecutionOutcome {
+        val norm = normalizeAppQuery(query)
         val matches = loadInstalledApps().filter {
-            query.isBlank() || it.appName.contains(query, ignoreCase = true)
+            norm.isBlank() || it.appName.contains(norm, ignoreCase = true) ||
+                it.packageName.contains(norm, ignoreCase = true)
         }
         return ExecutionOutcome(
             actionId = AllowlistedActionId.SEARCH_APPS.name,
@@ -258,7 +520,7 @@ class AppAndMediaController(
             detail = if (matches.isEmpty()) {
                 "No installed launcher apps matched \"$query\"."
             } else {
-                "Found ${matches.size} app(s): ${matches.take(5).joinToString { it.appName }}."
+                "Found ${matches.size} app(s): ${matches.take(6).joinToString { it.appName }}."
             },
             verificationStatus = VerificationStatus.VERIFIED,
             verifiedValue = "${matches.size} match(es)",
@@ -401,7 +663,7 @@ class AppAndMediaController(
         val launchIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.youtube")
         if (launchIntent != null) {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return startSafeActivity(
+            val outcome = startSafeActivity(
                 actionId = AllowlistedActionId.OPEN_YOUTUBE.name,
                 intent = launchIntent,
                 title = "YouTube Launched",
@@ -409,6 +671,10 @@ class AppAndMediaController(
                 status = VerificationStatus.VERIFIED,
                 spoken = "Opening YouTube."
             )
+            if (outcome.verificationStatus == VerificationStatus.VERIFIED) {
+                onAppLaunched?.invoke("com.google.android.youtube", "YouTube")
+            }
+            return outcome
         }
         val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -435,6 +701,7 @@ class AppAndMediaController(
             true
         }.getOrDefault(false)
         if (launchedApp) {
+            onAppLaunched?.invoke("com.google.android.youtube", "YouTube")
             return ExecutionOutcome(
                 actionId = AllowlistedActionId.SEARCH_YOUTUBE.name,
                 title = "YouTube Search",
@@ -459,25 +726,7 @@ class AppAndMediaController(
         )
     }
 
-    fun openWebsite(rawUrl: String): ExecutionOutcome {
-        val clean = rawUrl.trim()
-        val resolved = when {
-            clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> clean
-            clean.contains(".") && !clean.contains(" ") -> "https://$clean"
-            else -> "https://www.google.com/search?q=${Uri.encode(clean)}"
-        }
-        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(resolved)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return startSafeActivity(
-            actionId = AllowlistedActionId.OPEN_WEBSITE.name,
-            intent = webIntent,
-            title = "Website Opened",
-            detail = "Opened $resolved in browser.",
-            status = VerificationStatus.VERIFIED,
-            spoken = "Opening $clean."
-        )
-    }
+    fun openWebsite(rawUrl: String): ExecutionOutcome = openUrlInBrowser(rawUrl, null)
 
     fun searchWeb(query: String): ExecutionOutcome {
         val cleanQuery = query.trim().ifBlank { "latest technology" }
@@ -514,6 +763,23 @@ class AppAndMediaController(
         )
     }
 
+    fun dismissAlarm(): ExecutionOutcome {
+        val intent = Intent(AlarmClock.ACTION_DISMISS_ALARM).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(context.packageManager) != null) {
+            return startSafeActivity(
+                actionId = AllowlistedActionId.DISMISS_ALARM.name,
+                intent = intent,
+                title = "Dismiss Alarm",
+                detail = "Dispatched alarm dismissal to Clock app.",
+                status = VerificationStatus.OPENED_SYSTEM_PANEL,
+                spoken = "Opening Clock to dismiss your alarm."
+            )
+        }
+        return openClock(timers = false)
+    }
+
     fun openCamera(): ExecutionOutcome {
         val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -540,7 +806,7 @@ class AppAndMediaController(
             val launch = context.packageManager.getLaunchIntentForPackage(pkg)
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                return startSafeActivity(
+                val out = startSafeActivity(
                     actionId = AllowlistedActionId.OPEN_GALLERY.name,
                     intent = launch,
                     title = "Gallery / Photos",
@@ -548,6 +814,10 @@ class AppAndMediaController(
                     status = VerificationStatus.VERIFIED,
                     spoken = "Opening photos."
                 )
+                if (out.verificationStatus == VerificationStatus.VERIFIED) {
+                    onAppLaunched?.invoke(pkg, "Gallery")
+                }
+                return out
             }
         }
         val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY).apply {
@@ -605,7 +875,7 @@ class AppAndMediaController(
         val mapsLaunch = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
         if (mapsLaunch != null) {
             mapsLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return startSafeActivity(
+            val out = startSafeActivity(
                 actionId = AllowlistedActionId.OPEN_MAPS.name,
                 intent = mapsLaunch,
                 title = "Google Maps",
@@ -613,6 +883,10 @@ class AppAndMediaController(
                 status = VerificationStatus.VERIFIED,
                 spoken = "Opening Google Maps."
             )
+            if (out.verificationStatus == VerificationStatus.VERIFIED) {
+                onAppLaunched?.invoke("com.google.android.apps.maps", "Maps")
+            }
+            return out
         }
         val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MAPS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -645,6 +919,7 @@ class AppAndMediaController(
                 true
             }.getOrDefault(false)
             if (ok) {
+                onAppLaunched?.invoke("com.android.vending", "Play Store")
                 return ExecutionOutcome(
                     actionId = AllowlistedActionId.OPEN_PLAY_STORE.name,
                     title = "Play Store Search",
@@ -659,7 +934,7 @@ class AppAndMediaController(
         val playLaunch = context.packageManager.getLaunchIntentForPackage("com.android.vending")
         if (playLaunch != null) {
             playLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return startSafeActivity(
+            val out = startSafeActivity(
                 actionId = AllowlistedActionId.OPEN_PLAY_STORE.name,
                 intent = playLaunch,
                 title = "Google Play Store",
@@ -667,6 +942,10 @@ class AppAndMediaController(
                 status = VerificationStatus.VERIFIED,
                 spoken = "Opening Play Store."
             )
+            if (out.verificationStatus == VerificationStatus.VERIFIED) {
+                onAppLaunched?.invoke("com.android.vending", "Play Store")
+            }
+            return out
         }
         return openWebsite("https://play.google.com/store")
     }
@@ -698,7 +977,7 @@ class AppAndMediaController(
             val launch = context.packageManager.getLaunchIntentForPackage(pkg)
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                return startSafeActivity(
+                val out = startSafeActivity(
                     actionId = AllowlistedActionId.OPEN_FILES.name,
                     intent = launch,
                     title = "File Manager",
@@ -706,6 +985,10 @@ class AppAndMediaController(
                     status = VerificationStatus.VERIFIED,
                     spoken = "Opening File Manager."
                 )
+                if (out.verificationStatus == VerificationStatus.VERIFIED) {
+                    onAppLaunched?.invoke(pkg, "Files")
+                }
+                return out
             }
         }
         val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_FILES).apply {
@@ -847,7 +1130,7 @@ class AppAndMediaController(
         val gmail = context.packageManager.getLaunchIntentForPackage("com.google.android.gm")
         if (gmail != null) {
             gmail.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return startSafeActivity(
+            val out = startSafeActivity(
                 actionId = AllowlistedActionId.OPEN_EMAIL.name,
                 intent = gmail,
                 title = "Gmail",
@@ -855,6 +1138,10 @@ class AppAndMediaController(
                 status = VerificationStatus.VERIFIED,
                 spoken = "Opening Gmail."
             )
+            if (out.verificationStatus == VerificationStatus.VERIFIED) {
+                onAppLaunched?.invoke("com.google.android.gm", "Gmail")
+            }
+            return out
         }
         val catIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -890,6 +1177,7 @@ class AppAndMediaController(
         spoken: String
     ): ExecutionOutcome {
         return runCatching {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
             ExecutionOutcome(
                 actionId = actionId,
@@ -900,13 +1188,30 @@ class AppAndMediaController(
                 spokenResponse = spoken
             )
         }.getOrElse { e ->
-            ExecutionOutcome(
-                actionId = actionId,
-                title = "$title Unavailable",
-                detail = e.localizedMessage ?: "No compatible Android handler found.",
-                verificationStatus = VerificationStatus.FAILED,
-                spokenResponse = "No system handler is available for that action."
-            )
+            // Fallback try Accessibility service context if direct start was blocked
+            val a11yOk = if (JarvisAccessibilityService.isEnabled(context)) {
+                JarvisAccessibilityService.startActivityFromAccessibility(intent)
+            } else {
+                false
+            }
+            if (a11yOk) {
+                ExecutionOutcome(
+                    actionId = actionId,
+                    title = title,
+                    detail = detail,
+                    verificationStatus = status,
+                    verifiedValue = title,
+                    spokenResponse = spoken
+                )
+            } else {
+                ExecutionOutcome(
+                    actionId = actionId,
+                    title = "$title Unavailable",
+                    detail = e.localizedMessage ?: "No compatible Android handler or background launch permission.",
+                    verificationStatus = VerificationStatus.FAILED,
+                    spokenResponse = "Android could not open $title right now."
+                )
+            }
         }
     }
 
@@ -928,6 +1233,45 @@ class AppAndMediaController(
     )
 
     companion object {
+        private val MULTILINGUAL_APP_PHONETICS = listOf(
+            "হোয়াটসঅ্যাপ" to "whatsapp",
+            "হোয়াটসঅ্যাপ" to "whatsapp",
+            "হোয়াটসএপ" to "whatsapp",
+            "ইউটিউব" to "youtube",
+            "ক্রোম" to "chrome",
+            "গুগল ক্রোম" to "chrome",
+            "ফেসবুক" to "facebook",
+            "মেসেঞ্জার" to "messenger",
+            "ইনস্টাগ্রাম" to "instagram",
+            "টেলিগ্রাম" to "telegram",
+            "সেটিংস" to "settings",
+            "প্লে স্টোর" to "play store",
+            "ফাইল ম্যানেজার" to "file manager",
+            "ফাইল" to "files",
+            "গ্যালারি" to "gallery",
+            "ক্যামেরা" to "camera",
+            "ম্যাপস" to "maps",
+            "জিমেইল" to "gmail",
+            "ক্যালকুলেটর" to "calculator",
+            "ক্যালেন্ডার" to "calendar",
+            "স্পটিফাই" to "spotify",
+            "নেটফ্লিক্স" to "netflix",
+            "বিকাশ" to "bkash",
+            "নগদ" to "nagad",
+            "ব্রাউজার" to "browser",
+            "ইন্টারনেট" to "chrome",
+            "यूट्यूब" to "youtube",
+            "क्रोम" to "chrome",
+            "व्हाट्सएप" to "whatsapp",
+            "सेटिंग्स" to "settings",
+            "कैमरा" to "camera",
+            "प्ले स्टोर" to "play store",
+            "गैलरी" to "gallery",
+            "फ़ाइल" to "files",
+            "जीमेल" to "gmail",
+            "ब्राउज़र" to "browser"
+        )
+
         private val APP_ALIAS_TABLE = listOf(
             AppAliasEntry(
                 displayName = "WhatsApp",
@@ -998,9 +1342,9 @@ class AppAndMediaController(
             ),
             AppAliasEntry(
                 displayName = "Chrome",
-                keywords = listOf("chrome", "browser", "google chrome", "internet"),
-                packages = listOf("com.android.chrome", "com.sec.android.app.sbrowser", "org.mozilla.firefox", "com.brave.browser"),
-                labelHints = listOf("chrome", "browser", "internet"),
+                keywords = listOf("chrome", "browser", "google chrome", "internet", "firefox", "brave", "opera"),
+                packages = listOf("com.android.chrome", "com.sec.android.app.sbrowser", "org.mozilla.firefox", "com.brave.browser", "com.opera.browser", "com.microsoft.emmx"),
+                labelHints = listOf("chrome", "browser", "internet", "firefox", "brave", "edge"),
                 category = Intent.CATEGORY_APP_BROWSER
             ),
             AppAliasEntry(

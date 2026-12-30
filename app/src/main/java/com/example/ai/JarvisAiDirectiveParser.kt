@@ -134,6 +134,22 @@ object JarvisAiDirectiveParser {
                 AllowlistedActionId.OPEN_APP, ActionCategory.APP_CONTROL, mapOf("appName" to target),
                 summary = "Open $target"
             ) else null
+            "OPEN_LAST_APP" -> StructuredAction(AllowlistedActionId.OPEN_LAST_APP, ActionCategory.APP_CONTROL, summary = "Open last used app")
+            "OPEN_ANOTHER_BROWSER" -> StructuredAction(AllowlistedActionId.OPEN_ANOTHER_BROWSER, ActionCategory.APP_CONTROL, summary = "Open another browser")
+            "SEARCH_IN_BROWSER" -> StructuredAction(
+                AllowlistedActionId.SEARCH_IN_BROWSER,
+                ActionCategory.UTILITY,
+                mapOf("query" to step.codeOrText.ifBlank { target }, "browser" to target),
+                summary = "Search & open in browser"
+            )
+            "CREATE_NOTE" -> StructuredAction(
+                AllowlistedActionId.CREATE_NOTE,
+                ActionCategory.UTILITY,
+                mapOf("content" to step.codeOrText.ifBlank { target }),
+                summary = "Save note"
+            )
+            "OPEN_NOTES" -> StructuredAction(AllowlistedActionId.OPEN_NOTES, ActionCategory.UTILITY, summary = "Open Notes")
+            "DISMISS_ALARM" -> StructuredAction(AllowlistedActionId.DISMISS_ALARM, ActionCategory.UTILITY, summary = "Dismiss alarm")
             "OPEN_SYSTEM_SETTINGS", "OPEN_SETTINGS" -> {
                 val (action, title) = resolveSystemSettingsAction(target)
                 StructuredAction(

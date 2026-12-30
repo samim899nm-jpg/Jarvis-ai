@@ -17,11 +17,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BlurCircular
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.NoteAlt
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +61,16 @@ fun ToolsCenterScreen(
     onOpenDeviceAssistant: () -> Unit,
     onToggleFloatingOrb: () -> Unit,
     isFloatingActive: Boolean,
-    floatingStatus: String = ""
+    floatingStatus: String = "",
+    onOpenAiCall: () -> Unit = {},
+    onOpenAiOrb: () -> Unit = {},
+    onOpenVoiceStudio: () -> Unit = {},
+    onOpenFloatingAssistant: () -> Unit = {},
+    onOpenFiles: () -> Unit = {},
+    onOpenContacts: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
+    onOpenNotes: () -> Unit = {},
+    onOpenAbout: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     var search by remember { mutableStateOf("") }
@@ -145,6 +162,103 @@ fun ToolsCenterScreen(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    V3QuickActionTile(
+                        title = "AI Calling",
+                        subtitle = "Duplex voice call",
+                        icon = Icons.Rounded.Call,
+                        tint = palette.accentCyan,
+                        onClick = onOpenAiCall,
+                        modifier = Modifier.weight(1f).testTag("workspace_call_tile")
+                    )
+                    V3QuickActionTile(
+                        title = "Neural Orb",
+                        subtitle = "3D Holo Core",
+                        icon = Icons.Rounded.BlurCircular,
+                        tint = palette.accent,
+                        onClick = onOpenAiOrb,
+                        modifier = Modifier.weight(1f).testTag("workspace_orb_tile")
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    V3QuickActionTile(
+                        title = "Voice Studio",
+                        subtitle = "Male / Female",
+                        icon = Icons.Rounded.RecordVoiceOver,
+                        tint = palette.accentSoft,
+                        onClick = onOpenVoiceStudio,
+                        modifier = Modifier.weight(1f).testTag("workspace_voice_studio_tile")
+                    )
+                    V3QuickActionTile(
+                        title = "Files & PDF",
+                        subtitle = "SAF & PdfRenderer",
+                        icon = Icons.Rounded.FolderOpen,
+                        tint = palette.accentCyan,
+                        onClick = onOpenFiles,
+                        modifier = Modifier.weight(1f).testTag("workspace_files_tile")
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    V3QuickActionTile(
+                        title = "Contacts",
+                        subtitle = "Call & SMS",
+                        icon = Icons.Rounded.Contacts,
+                        tint = palette.accent,
+                        onClick = onOpenContacts,
+                        modifier = Modifier.weight(1f).testTag("workspace_contacts_tile")
+                    )
+                    V3QuickActionTile(
+                        title = "Notifications",
+                        subtitle = "Feed & read aloud",
+                        icon = Icons.Rounded.NotificationsActive,
+                        tint = palette.accentCyan,
+                        onClick = onOpenNotifications,
+                        modifier = Modifier.weight(1f).testTag("workspace_notifications_tile")
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    V3QuickActionTile(
+                        title = "Notes",
+                        subtitle = "Lists & memories",
+                        icon = Icons.Rounded.NoteAlt,
+                        tint = palette.accent,
+                        onClick = onOpenNotes,
+                        modifier = Modifier.weight(1f).testTag("workspace_notes_tile")
+                    )
+                    V3QuickActionTile(
+                        title = "Floating Hub",
+                        subtitle = "Overlay control",
+                        icon = Icons.Rounded.Layers,
+                        tint = palette.accentSoft,
+                        onClick = onOpenFloatingAssistant,
+                        modifier = Modifier.weight(1f).testTag("workspace_floating_hub_tile")
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                V3QuickActionTile(
+                    title = "About JARVIS 5.0",
+                    subtitle = "Architecture, telemetry & Android boundaries",
+                    icon = Icons.Rounded.Info,
+                    tint = palette.textSecondary,
+                    onClick = onOpenAbout,
+                    modifier = Modifier.fillMaxWidth().testTag("workspace_about_tile")
+                )
+                Spacer(Modifier.height(10.dp))
                 V3SurfaceCard(
                     accentBorder = isFloatingActive,
                     onClick = onToggleFloatingOrb,
@@ -191,6 +305,7 @@ fun ToolsCenterScreen(
                             JarvisToolId.CODE_ASSISTANT -> onOpenCodeWorkspace()
                             JarvisToolId.IMAGE_UNDERSTANDING -> onOpenVisionWorkspace()
                             JarvisToolId.WEB_BROWSER -> onOpenWebWorkspace()
+                            JarvisToolId.NOTES_MANAGER -> onOpenNotes()
                             else -> onOpenToolChat(tool)
                         }
                     },

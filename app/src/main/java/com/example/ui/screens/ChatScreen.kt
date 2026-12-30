@@ -4,12 +4,14 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.provider.MediaStore
 import android.webkit.WebView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.graphics.createBitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -146,7 +149,9 @@ fun ChatScreen(
     hasConfiguredApiKey: Boolean = true,
     proactiveGreeting: ProactiveGreeting? = null,
     rememberedCount: Int = 0,
-    onRefreshGreeting: () -> Unit = {}
+    onRefreshGreeting: () -> Unit = {},
+    onOpenAiCall: () -> Unit = {},
+    onOpenFiles: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val context = LocalContext.current
@@ -190,12 +195,38 @@ fun ChatScreen(
     val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
-                    it.readText().take(12_000)
-                }.orEmpty()
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "document.txt"
-                attachedDocLabel = name
-                attachedDocContent = text
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "document"
+                val isPdf = mime.contains("pdf", true) || name.endsWith(".pdf", true)
+                if (isPdf) {
+                    var pageCount = 0
+                    var rendered: Bitmap? = null
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        PdfRenderer(pfd).use { pdf ->
+                            pageCount = pdf.pageCount
+                            if (pageCount > 0) {
+                                pdf.openPage(0).use { page ->
+                                    val bmp = createBitmap(
+                                        (page.width * 2).coerceIn(320, 1400),
+                                        (page.height * 2).coerceIn(320, 1800)
+                                    )
+                                    bmp.eraseColor(android.graphics.Color.WHITE)
+                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    rendered = bmp
+                                }
+                            }
+                        }
+                    }
+                    attachedBitmap = rendered
+                    attachedDocLabel = "$name ($pageCount p.)"
+                    attachedDocContent = "Attached PDF document \"$name\" with $pageCount pages. First page rendered for visual inspection."
+                } else {
+                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                        it.readText().take(12_000)
+                    }.orEmpty()
+                    attachedDocLabel = name
+                    attachedDocContent = text.ifBlank { "Attached file: $name ($mime)" }
+                }
             }
         }
     }
@@ -309,16 +340,24 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        FilledIconButton(
-                            onClick = onNewChat,
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = palette.accent.copy(alpha = 0.16f),
-                                contentColor = palette.accent
-                            ),
-                            modifier = Modifier.size(48.dp).testTag("chat_new_button")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Create new chat page")
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onOpenAiCall,
+                                modifier = Modifier.size(48.dp).testTag("chat_call_button")
+                            ) {
+                                Icon(Icons.Rounded.Call, contentDescription = "Start AI Call", tint = palette.accentCyan)
+                            }
+                            FilledIconButton(
+                                onClick = onNewChat,
+                                shape = CircleShape,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = palette.accent.copy(alpha = 0.16f),
+                                    contentColor = palette.accent
+                                ),
+                                modifier = Modifier.size(48.dp).testTag("chat_new_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Create new chat page")
+                            }
                         }
                     }
 
@@ -440,8 +479,8 @@ fun ChatScreen(
                         ) {
                             Text("Enable")
                         }
-                        IconButton(onClick = onDismissAccessibilityBanner, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = onDismissAccessibilityBanner, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -616,9 +655,9 @@ fun ChatScreen(
                             )
                             IconButton(
                                 onClick = { attachedBitmap = null },
-                                modifier = Modifier.align(Alignment.TopEnd).size(22.dp)
+                                modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Remove image", tint = palette.danger)
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove image", tint = palette.danger, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -689,8 +728,8 @@ fun ChatScreen(
                             color = palette.warning,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onClearChatMicError, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss mic error", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = onClearChatMicError, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss mic error", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -746,8 +785,8 @@ fun ChatScreen(
                                     Text("Retry")
                                 }
                             }
-                            IconButton(onClick = onDismissError, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss error", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                            IconButton(onClick = onDismissError, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss error", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -880,7 +919,7 @@ fun ChatScreen(
                         Icon(Icons.Rounded.Image, contentDescription = "Attach Image", tint = palette.textSecondary)
                     }
                     IconButton(
-                        onClick = { docPicker.launch(arrayOf("text/*", "application/json")) },
+                        onClick = { docPicker.launch(arrayOf("application/pdf", "text/*", "application/json", "*/*")) },
                         modifier = Modifier.size(48.dp).testTag("chat_attach_doc")
                     ) {
                         Icon(Icons.Rounded.AttachFile, contentDescription = "Attach Document", tint = palette.textSecondary)

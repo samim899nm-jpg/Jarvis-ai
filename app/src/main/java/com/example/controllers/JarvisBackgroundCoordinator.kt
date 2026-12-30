@@ -6,10 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import com.example.ai.ActionAllowlistValidator
+import com.example.ai.AiProviderType
+import com.example.ai.AiStreamEvent
 import com.example.ai.AndroidConnectivityProbe
 import com.example.ai.AutomationStepSpec
+import com.example.ai.DirectRestAttempt
 import com.example.ai.GeminiAiRepository
 import com.example.ai.JarvisAiDirectiveParser
+import com.example.ai.MultiProviderAiClient
+import com.example.ai.MultiStepAutomationPlan
 import com.example.ai.PhoneticBanglaTransliterator
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
@@ -60,6 +65,7 @@ class JarvisBackgroundCoordinator(
     private val telemetryProvider = DeviceTelemetryProvider(context, connectivityProbe)
     private val controller = AndroidDeviceController(context, telemetryProvider)
     private val localInterpreter = SampleAiCommandInterpreter()
+    private val multiProviderClient = MultiProviderAiClient(connectivityProbe)
     private val prefsRepo = UserPreferencesRepository(context)
     private val db = JarvisDatabase.getInstance(context)
 
@@ -158,16 +164,49 @@ class JarvisBackgroundCoordinator(
                 null
             }
 
-            val apiKey = runCatching { prefsRepo.getPrimaryGeminiKey() }.getOrNull().orEmpty()
-            val plan = geminiRepo.planMultiStepAutomation(
-                apiKey = apiKey,
-                userCommand = effectiveInput.ifBlank { "Inspect screen, explain visible items, or help fix any issue." },
-                screenContext = screen?.visibleText.orEmpty(),
-                activePackage = screen?.activePackage.orEmpty(),
-                imageBitmap = imageBitmap,
-                language = language,
-                phoneticBanglaEnabled = phoneticEnabled
-            )
+            val cred = runCatching { prefsRepo.getPrimaryCredential() }.getOrNull()
+            val apiKey = cred?.apiKey.orEmpty()
+            val provider = cred?.providerType ?: AiProviderType.GEMINI_DIRECT
+            val plan = if (provider == AiProviderType.GEMINI_DIRECT) {
+                geminiRepo.planMultiStepAutomation(
+                    apiKey = apiKey,
+                    userCommand = effectiveInput.ifBlank { "Inspect screen, explain visible items, or help fix any issue." },
+                    screenContext = screen?.visibleText.orEmpty(),
+                    activePackage = screen?.activePackage.orEmpty(),
+                    imageBitmap = imageBitmap,
+                    language = language,
+                    phoneticBanglaEnabled = phoneticEnabled
+                )
+            } else {
+                val sb = StringBuilder()
+                val models = multiProviderClient.discoverModels(provider, apiKey).chatModels
+                val screenPrompt = buildString {
+                    appendLine(effectiveInput.ifBlank { "Inspect screen and help answer clearly." })
+                    if (!screen?.visibleText.isNullOrBlank()) {
+                        appendLine("\nVisible Screen (${screen?.activePackage}):\n${screen?.visibleText?.take(3000)}")
+                    }
+                }
+                val attempt = multiProviderClient.streamWithFastFallback(
+                    provider = provider,
+                    apiKey = apiKey,
+                    models = models,
+                    systemInstruction = "You are JARVIS, an intelligent phone & screen assistant.",
+                    history = emptyList(),
+                    userPrompt = screenPrompt,
+                    imageBitmap = imageBitmap,
+                    temperature = 0.4f,
+                    maxTokens = 1400,
+                    onDelta = { chunk -> sb.append(chunk) }
+                )
+                when (attempt) {
+                    is DirectRestAttempt.Success -> if (sb.isBlank()) sb.append(attempt.fullText)
+                    is DirectRestAttempt.Failure -> if (sb.isBlank()) sb.append(attempt.message)
+                }
+                MultiStepAutomationPlan(
+                    steps = listOf(AutomationStepSpec("ANSWER_ONLY")),
+                    spokenReply = sb.toString().ifBlank { "Completed." }
+                )
+            }
 
             val report = executeMultiStepPlan(
                 steps = plan.steps,
@@ -394,6 +433,11 @@ class JarvisBackgroundCoordinator(
                 val launchedViaAcc = JarvisAccessibilityService.isEnabled(context) &&
                     JarvisAccessibilityService.launchIntentFromAccessibility(launchIntent)
                 if (launchedViaAcc) {
+                    runCatching {
+                        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                            prefsRepo.recordLaunchedApp(resolved.packageName, resolved.appName)
+                        }
+                    }
                     return com.example.model.ExecutionOutcome(
                         actionId = AllowlistedActionId.OPEN_APP.name,
                         title = "Opened ${resolved.appName}",
@@ -420,6 +464,11 @@ class JarvisBackgroundCoordinator(
                         verificationStatus = VerificationStatus.OPENED_SYSTEM_PANEL,
                         spokenResponse = "Tap the Open button in your notification to launch ${resolved.appName}."
                     )
+                }
+                runCatching {
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        prefsRepo.recordLaunchedApp(resolved.packageName, resolved.appName)
+                    }
                 }
                 return com.example.model.ExecutionOutcome(
                     actionId = AllowlistedActionId.OPEN_APP.name,

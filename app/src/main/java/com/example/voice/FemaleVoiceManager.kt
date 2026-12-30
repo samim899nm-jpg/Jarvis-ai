@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -17,11 +18,11 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import com.example.ai.SpeechCleaner
 import com.example.model.AssistantLanguage
+import com.example.model.VoiceGenderProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +48,7 @@ data class VoiceOptionItem(
     val displayLabel: String,
     val localeTag: String,
     val isFemaleHeuristic: Boolean,
+    val isMaleHeuristic: Boolean = false,
     val requiresNetwork: Boolean,
     val qualityScore: Int = 0
 )
@@ -59,7 +61,8 @@ data class TtsEngineInfo(
 data class VoiceSelectionAdvice(
     val selectedVoiceName: String,
     val warningMessage: String? = null,
-    val missingFemaleForLanguage: Boolean = false
+    val missingFemaleForLanguage: Boolean = false,
+    val missingPreferredGenderForLanguage: Boolean = false
 )
 
 data class FemaleVoiceUiState(
@@ -72,9 +75,10 @@ data class FemaleVoiceUiState(
     val installedEngines: List<TtsEngineInfo> = emptyList(),
     val selectedVoiceName: String = "",
     val selectedLanguage: AssistantLanguage = AssistantLanguage.AUTO,
-    val pitch: Float = 1.08f,
+    val selectedGender: VoiceGenderProfile = VoiceGenderProfile.FEMALE,
+    val pitch: Float = 1.06f,
     val speed: Float = 1.00f,
-    val volume: Float = 0.92f,
+    val volume: Float = 0.94f,
     val externalTtsProviderUrl: String = "",
     val aiNaturalVoiceEnabled: Boolean = true,
     val geminiVoicePersona: String = "Aoede",
@@ -82,6 +86,7 @@ data class FemaleVoiceUiState(
     val lastVoiceEngineLabel: String = "Android Neural TTS",
     val voiceAvailabilityWarning: String? = null,
     val missingFemaleVoiceForLanguage: Boolean = false,
+    val missingPreferredGenderVoice: Boolean = false,
     val recognizerAvailable: Boolean = false,
     val isListening: Boolean = false,
     val continuousMode: Boolean = false,
@@ -98,13 +103,16 @@ object VoiceCatalogAdvisor {
         "karen", "samantha", "victoria", "moira", "tessa", "veena", "lekha",
         "heera", "kalpana", "neerja", "tanishaa", "nabanita", "swara",
         "bn-bd-x-ban", "bn-in-x-bnf", "bn-in-x-bna", "hi-in-x-hia",
-        "en-us-x-sfg", "en-us-x-iob", "en-us-x-tpf", "en-gb-x-gba"
+        "en-us-x-sfg", "en-us-x-iob", "en-us-x-tpf", "en-gb-x-gba",
+        "aoede", "kore", "leda", "zephyr"
     )
 
     private val MALE_HINTS = listOf(
-        "male", "man", "iom", "tpd", "sfg-m", "rjs", "daniel", "arthur",
-        "prabhat", "bashkar", "madhur", "bn-bd-x-bdb", "hi-in-x-hid",
-        "en-us-x-iom", "en-gb-x-rjs"
+        "male", "man", "iom", "tpd", "sfg-m", "rjs", "daniel", "arthur", "oliver",
+        "prabhat", "bashkar", "madhur", "hemant", "rishi",
+        "bn-bd-x-bdb", "bn-in-x-bnm", "hi-in-x-hid", "hi-in-x-hie",
+        "en-us-x-iom", "en-us-x-tpd", "en-gb-x-rjs",
+        "charon", "puck", "fenrir", "orus"
     )
 
     fun isFemaleVoiceDescriptor(name: String, features: Set<String> = emptySet()): Boolean {
@@ -128,68 +136,107 @@ object VoiceCatalogAdvisor {
         voices: List<VoiceOptionItem>,
         language: AssistantLanguage,
         requestedVoiceName: String
+    ): VoiceSelectionAdvice = resolveVoiceForProfile(
+        voices = voices,
+        language = language,
+        gender = VoiceGenderProfile.FEMALE,
+        requestedVoiceName = requestedVoiceName
+    )
+
+    fun resolveVoiceForProfile(
+        voices: List<VoiceOptionItem>,
+        language: AssistantLanguage,
+        gender: VoiceGenderProfile,
+        requestedVoiceName: String
     ): VoiceSelectionAdvice {
         val langCode = when (language) {
             AssistantLanguage.BENGALI -> "bn"
             AssistantLanguage.HINDI -> "hi"
             AssistantLanguage.ENGLISH, AssistantLanguage.AUTO -> "en"
         }
+        val langDisplay = when (langCode) {
+            "bn" -> "Bengali"
+            "hi" -> "Hindi"
+            else -> "English"
+        }
+        val genderWord = if (gender == VoiceGenderProfile.MALE) "male" else "female"
+        val oppositeWord = if (gender == VoiceGenderProfile.MALE) "female" else "male"
+
+        fun matchesGender(item: VoiceOptionItem): Boolean = when (gender) {
+            VoiceGenderProfile.FEMALE -> item.isFemaleHeuristic
+            VoiceGenderProfile.MALE -> item.isMaleHeuristic || isExplicitlyMaleDescriptor(item.name)
+        }
+
+        fun matchesOppositeGender(item: VoiceOptionItem): Boolean = when (gender) {
+            VoiceGenderProfile.FEMALE -> item.isMaleHeuristic || isExplicitlyMaleDescriptor(item.name)
+            VoiceGenderProfile.MALE -> item.isFemaleHeuristic
+        }
 
         if (requestedVoiceName.isNotBlank()) {
             val manual = voices.firstOrNull { it.name == requestedVoiceName }
             if (manual != null) {
-                val warn = if (!manual.isFemaleHeuristic) {
-                    "Selected voice (${manual.displayLabel}) could not be confirmed as a female voice."
+                val matchedGender = matchesGender(manual)
+                val warn = if (!matchedGender) {
+                    "Selected voice (${manual.displayLabel}) could not be confirmed as a $genderWord voice."
                 } else {
                     null
                 }
-                return VoiceSelectionAdvice(manual.name, warn, missingFemaleForLanguage = false)
+                return VoiceSelectionAdvice(
+                    selectedVoiceName = manual.name,
+                    warningMessage = warn,
+                    missingFemaleForLanguage = gender == VoiceGenderProfile.FEMALE && !matchedGender,
+                    missingPreferredGenderForLanguage = !matchedGender
+                )
             }
         }
 
         val matchingLang = voices
             .filter { it.localeTag.lowercase(Locale.ROOT).startsWith(langCode) }
             .sortedWith(
-                compareByDescending<VoiceOptionItem> { it.isFemaleHeuristic }
+                compareByDescending<VoiceOptionItem> { matchesGender(it) }
                     .thenByDescending { it.qualityScore }
                     .thenByDescending { it.name.contains("network", ignoreCase = true) || it.requiresNetwork }
             )
-        val langFemale = matchingLang.firstOrNull { it.isFemaleHeuristic }
-        if (langFemale != null) {
-            return VoiceSelectionAdvice(langFemale.name, null, missingFemaleForLanguage = false)
-        }
 
-        val langDisplay = when (langCode) {
-            "bn" -> "Bengali"
-            "hi" -> "Hindi"
-            else -> "English"
-        }
-
-        // Check if any female English voice exists as fallback rather than switching to a male voice silently
-        val neutralOrNonMale = matchingLang.firstOrNull { !isExplicitlyMaleDescriptor(it.name) }
-        if (neutralOrNonMale != null) {
+        val strictLangMatch = matchingLang.firstOrNull { matchesGender(it) }
+        if (strictLangMatch != null) {
             return VoiceSelectionAdvice(
-                selectedVoiceName = neutralOrNonMale.name,
-                warningMessage = "$langDisplay female voice profile not clearly labeled on device; using ${neutralOrNonMale.displayLabel}. Install Google Speech female voice data if needed.",
-                missingFemaleForLanguage = true
+                selectedVoiceName = strictLangMatch.name,
+                warningMessage = null,
+                missingFemaleForLanguage = false,
+                missingPreferredGenderForLanguage = false
             )
         }
 
-        val englishFemale = voices
-            .filter { it.localeTag.lowercase(Locale.ROOT).startsWith("en") && it.isFemaleHeuristic }
+        // Neutral (untagged) voice in that language (NOT opposite gender)
+        val neutralSameLang = matchingLang.firstOrNull { !matchesOppositeGender(it) }
+        if (neutralSameLang != null) {
+            return VoiceSelectionAdvice(
+                selectedVoiceName = neutralSameLang.name,
+                warningMessage = "$langDisplay $genderWord voice profile is not labeled on device; using ${neutralSameLang.displayLabel}.",
+                missingFemaleForLanguage = gender == VoiceGenderProfile.FEMALE,
+                missingPreferredGenderForLanguage = true
+            )
+        }
+
+        val englishSameGender = voices
+            .filter { it.localeTag.lowercase(Locale.ROOT).startsWith("en") && matchesGender(it) }
             .maxByOrNull { it.qualityScore + if (it.requiresNetwork) 100 else 0 }
+
         if (matchingLang.isNotEmpty()) {
             return VoiceSelectionAdvice(
-                selectedVoiceName = englishFemale?.name.orEmpty(),
-                warningMessage = "No female $langDisplay voice is installed (only male voices detected). Refusing silent switch to male voice — tap Install Voice Data or use Gemini AI Natural Voice.",
-                missingFemaleForLanguage = true
+                selectedVoiceName = englishSameGender?.name.orEmpty(),
+                warningMessage = "No $genderWord $langDisplay voice is installed (only $oppositeWord voices detected). Refusing silent switch to $oppositeWord voice — install Voice Data or enable Gemini AI Natural Voice.",
+                missingFemaleForLanguage = gender == VoiceGenderProfile.FEMALE,
+                missingPreferredGenderForLanguage = true
             )
         }
 
         return VoiceSelectionAdvice(
-            selectedVoiceName = englishFemale?.name.orEmpty(),
-            warningMessage = "No $langDisplay TTS voice pack is installed on this device. Install Google Speech voice data or add a Gemini API key for AI Natural Voice.",
-            missingFemaleForLanguage = true
+            selectedVoiceName = englishSameGender?.name.orEmpty(),
+            warningMessage = "No $langDisplay $genderWord TTS pack installed. Install Google Speech voice data or enable Gemini Natural Voice.",
+            missingFemaleForLanguage = gender == VoiceGenderProfile.FEMALE,
+            missingPreferredGenderForLanguage = true
         )
     }
 
@@ -241,6 +288,10 @@ class FemaleVoiceManager(
     private var activeMediaPlayer: MediaPlayer? = null
     private var rawVoices: List<Voice> = emptyList()
 
+    var onSpeechCompletedCallback: (() -> Unit)? = null
+    var onSpeechFailedCallback: ((String) -> Unit)? = null
+    var onPartialTranscriptCallback: ((String) -> Unit)? = null
+
     private val _state = MutableStateFlow(
         FemaleVoiceUiState(
             recognizerAvailable = SpeechRecognizer.isRecognitionAvailable(context)
@@ -248,24 +299,40 @@ class FemaleVoiceManager(
     )
     val state: StateFlow<FemaleVoiceUiState> = _state.asStateFlow()
 
+    init {
+        AudioSessionController.registerStopHandler(ActiveMicOwner.VOICE_ASSISTANT) {
+            stopListening()
+        }
+        runCatching {
+            tts = TextToSpeech(context.applicationContext, this)
+        }
+    }
+
     fun setGeminiVoiceConfig(
         apiKeys: List<String>,
         ttsModelSlugs: List<String> = emptyList(),
         enabled: Boolean,
-        personaName: String
+        personaName: String,
+        gender: VoiceGenderProfile = _state.value.selectedGender
     ) {
         geminiApiKeys = apiKeys.map { it.trim() }.filter { it.isNotBlank() }
         geminiTtsModelSlugs = ttsModelSlugs.map { it.trim() }.filter { it.isNotBlank() }
         if (geminiApiKeys.isEmpty()) {
             geminiTtsCooldownUntilMs = 0L
         }
-        val resolvedPersona = GeminiVoicePersona.fromName(personaName).voiceName
-        val engineLabel = if (enabled && geminiApiKeys.isNotEmpty() && geminiTtsModelSlugs.isNotEmpty()) {
-            "Gemini AI ($resolvedPersona)"
+        val candidatePersona = GeminiVoicePersona.fromName(personaName)
+        val resolvedPersona = if (candidatePersona.gender == gender) {
+            candidatePersona.voiceName
         } else {
-            "Android Neural TTS"
+            GeminiVoicePersona.defaultForGender(gender).voiceName
+        }
+        val engineLabel = if (enabled && geminiApiKeys.isNotEmpty() && geminiTtsModelSlugs.isNotEmpty()) {
+            "Gemini AI ($resolvedPersona • ${gender.label})"
+        } else {
+            "Android Neural TTS (${gender.label})"
         }
         _state.value = _state.value.copy(
+            selectedGender = gender,
             aiNaturalVoiceEnabled = enabled,
             geminiVoicePersona = resolvedPersona,
             lastVoiceEngineLabel = engineLabel
@@ -279,12 +346,6 @@ class FemaleVoiceManager(
     @Volatile
     private var activeSynthSucceeded: Boolean = false
 
-    init {
-        runCatching {
-            tts = TextToSpeech(context.applicationContext, this)
-        }
-    }
-
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -293,7 +354,7 @@ class FemaleVoiceManager(
                         _state.value = _state.value.copy(
                             isSpeaking = true,
                             isPaused = false,
-                            liveAudioAmplitude = 0.25f
+                            liveAudioAmplitude = 0.28f
                         )
                     }
                 }
@@ -328,7 +389,7 @@ class FemaleVoiceManager(
             })
             refreshVoices()
             _state.value = _state.value.copy(ttsReady = true)
-            applyLanguageAndVoice(_state.value.selectedLanguage, _state.value.selectedVoiceName)
+            applyLanguageAndVoice(_state.value.selectedLanguage, _state.value.selectedVoiceName, _state.value.selectedGender)
         } else {
             _state.value = _state.value.copy(
                 ttsReady = false,
@@ -351,29 +412,37 @@ class FemaleVoiceManager(
                 lang == "en" || lang == "bn" || lang == "hi"
             }
             .sortedWith(
-                compareByDescending<Voice> { VoiceCatalogAdvisor.isFemaleVoiceDescriptor(it.name, it.features ?: emptySet()) }
-                    .thenByDescending { it.quality }
+                compareByDescending<Voice> { it.quality }
                     .thenByDescending { it.isNetworkConnectionRequired }
                     .thenBy { it.locale.language }
                     .thenBy { it.name }
             )
             .map { v ->
-                val female = VoiceCatalogAdvisor.isFemaleVoiceDescriptor(v.name, v.features ?: emptySet())
+                val features = v.features ?: emptySet()
+                val female = VoiceCatalogAdvisor.isFemaleVoiceDescriptor(v.name, features)
+                val male = VoiceCatalogAdvisor.isExplicitlyMaleDescriptor(v.name, features)
                 val tag = v.locale.toLanguageTag()
                 val neuralHint = if (v.isNetworkConnectionRequired || v.quality >= Voice.QUALITY_HIGH) " • Neural" else ""
+                val genderTag = when {
+                    female -> " [Female]"
+                    male -> " [Male]"
+                    else -> ""
+                }
                 VoiceOptionItem(
                     name = v.name,
-                    displayLabel = "${v.locale.displayLanguage} ($tag) - ${v.name.takeLast(12)}${if (female) " [Female]" else ""}$neuralHint",
+                    displayLabel = "${v.locale.displayLanguage} ($tag) - ${v.name.takeLast(12)}$genderTag$neuralHint",
                     localeTag = tag,
                     isFemaleHeuristic = female,
+                    isMaleHeuristic = male,
                     requiresNetwork = v.isNetworkConnectionRequired,
                     qualityScore = v.quality
                 )
             }
 
-        val advice = VoiceCatalogAdvisor.resolveBestFemaleVoice(
+        val advice = VoiceCatalogAdvisor.resolveVoiceForProfile(
             voices = options,
             language = _state.value.selectedLanguage,
+            gender = _state.value.selectedGender,
             requestedVoiceName = _state.value.selectedVoiceName
         )
 
@@ -382,7 +451,8 @@ class FemaleVoiceManager(
             installedEngines = engines,
             selectedVoiceName = advice.selectedVoiceName,
             voiceAvailabilityWarning = advice.warningMessage,
-            missingFemaleVoiceForLanguage = advice.missingFemaleForLanguage
+            missingFemaleVoiceForLanguage = advice.missingFemaleForLanguage,
+            missingPreferredGenderVoice = advice.missingPreferredGenderForLanguage
         )
     }
 
@@ -392,39 +462,60 @@ class FemaleVoiceManager(
         pitch: Float = _state.value.pitch,
         speed: Float = _state.value.speed,
         volume: Float = _state.value.volume,
-        externalProviderUrl: String = _state.value.externalTtsProviderUrl
+        externalProviderUrl: String = _state.value.externalTtsProviderUrl,
+        gender: VoiceGenderProfile = _state.value.selectedGender
     ) {
-        val advice = VoiceCatalogAdvisor.resolveBestFemaleVoice(
+        val effectiveVoiceName = if (gender != _state.value.selectedGender && voiceName == _state.value.selectedVoiceName) {
+            ""
+        } else {
+            voiceName
+        }
+        val advice = VoiceCatalogAdvisor.resolveVoiceForProfile(
             voices = _state.value.availableVoices,
             language = language,
-            requestedVoiceName = voiceName
+            gender = gender,
+            requestedVoiceName = effectiveVoiceName
         )
+        val personaCurrent = GeminiVoicePersona.fromName(_state.value.geminiVoicePersona)
+        val persona = if (personaCurrent.gender == gender) personaCurrent.voiceName else GeminiVoicePersona.defaultForGender(gender).voiceName
         _state.value = _state.value.copy(
             selectedLanguage = language,
+            selectedGender = gender,
             selectedVoiceName = advice.selectedVoiceName,
+            geminiVoicePersona = persona,
             pitch = pitch.coerceIn(0.6f, 1.6f),
             speed = speed.coerceIn(0.6f, 1.8f),
             volume = volume.coerceIn(0f, 1f),
             externalTtsProviderUrl = externalProviderUrl.trim(),
             voiceAvailabilityWarning = if (_state.value.ttsReady) advice.warningMessage else _state.value.voiceAvailabilityWarning,
-            missingFemaleVoiceForLanguage = if (_state.value.ttsReady) advice.missingFemaleForLanguage else false
+            missingFemaleVoiceForLanguage = if (_state.value.ttsReady) advice.missingFemaleForLanguage else false,
+            missingPreferredGenderVoice = if (_state.value.ttsReady) advice.missingPreferredGenderForLanguage else false
         )
-        applyLanguageAndVoice(language, advice.selectedVoiceName)
+        applyLanguageAndVoice(language, advice.selectedVoiceName, gender)
     }
 
-    private fun applyLanguageAndVoice(language: AssistantLanguage, voiceName: String) {
+    private fun applyLanguageAndVoice(
+        language: AssistantLanguage,
+        voiceName: String,
+        gender: VoiceGenderProfile = _state.value.selectedGender
+    ) {
         val engine = tts ?: return
         val locale = when (language) {
-            AssistantLanguage.BENGALI -> Locale("bn", "BD")
-            AssistantLanguage.HINDI -> Locale("hi", "IN")
+            AssistantLanguage.BENGALI -> Locale.forLanguageTag("bn-BD")
+            AssistantLanguage.HINDI -> Locale.forLanguageTag("hi-IN")
             else -> Locale.US
         }
         engine.language = locale
         val match = rawVoices.firstOrNull { it.name == voiceName }
             ?: rawVoices
                 .filter {
-                    it.locale.language.equals(locale.language, ignoreCase = true) &&
-                        VoiceCatalogAdvisor.isFemaleVoiceDescriptor(it.name, it.features ?: emptySet())
+                    val feats = it.features ?: emptySet()
+                    val genderOk = if (gender == VoiceGenderProfile.MALE) {
+                        VoiceCatalogAdvisor.isExplicitlyMaleDescriptor(it.name, feats)
+                    } else {
+                        VoiceCatalogAdvisor.isFemaleVoiceDescriptor(it.name, feats)
+                    }
+                    it.locale.language.equals(locale.language, ignoreCase = true) && genderOk
                 }
                 .maxByOrNull { it.quality + if (it.isNetworkConnectionRequired) 100 else 0 }
         if (match != null) {
@@ -447,7 +538,10 @@ class FemaleVoiceManager(
         val clean = text.trim()
         if (clean.isBlank()) return
         _state.value = _state.value.copy(lastSpokenText = clean)
-        if (_state.value.isMuted) return
+        if (_state.value.isMuted) {
+            onPlaybackFinished()
+            return
+        }
 
         val extUrl = _state.value.externalTtsProviderUrl
         if (extUrl.isNotBlank()) {
@@ -461,7 +555,6 @@ class FemaleVoiceManager(
             tts?.stop()
         }
 
-        // Priority 1: Gemini AI Natural Neural Voice (when enabled, requested, key + TTS model exist, and not in 429 cooldown)
         val keys = geminiApiKeys
         val ttsModels = geminiTtsModelSlugs
         val now = System.currentTimeMillis()
@@ -481,7 +574,6 @@ class FemaleVoiceManager(
             return
         }
 
-        // Priority 2: Best Android Neural / High-Quality TTS voice
         playbackJob = scope.launch {
             speakViaDeviceTtsInternal(clean)
         }
@@ -498,7 +590,7 @@ class FemaleVoiceManager(
 
         _state.value = _state.value.copy(
             isAiVoiceActive = true,
-            lastVoiceEngineLabel = "Gemini AI ($persona)"
+            lastVoiceEngineLabel = "Gemini AI ($persona • ${_state.value.selectedGender.label})"
         )
 
         var anyPlayed = false
@@ -521,7 +613,7 @@ class FemaleVoiceManager(
                 if (!anyPlayed) {
                     _state.value = _state.value.copy(
                         isAiVoiceActive = false,
-                        lastVoiceEngineLabel = "Android Neural TTS"
+                        lastVoiceEngineLabel = "Android Neural TTS (${_state.value.selectedGender.label})"
                     )
                     return false
                 }
@@ -614,12 +706,18 @@ class FemaleVoiceManager(
     }
 
     private suspend fun speakViaDeviceTtsInternal(clean: String) {
-        if (!_state.value.ttsReady) return
-        val engine = tts ?: return
-        applyLanguageAndVoice(_state.value.selectedLanguage, _state.value.selectedVoiceName)
+        if (!_state.value.ttsReady) {
+            onPlaybackFinished()
+            return
+        }
+        val engine = tts ?: run {
+            onPlaybackFinished()
+            return
+        }
+        applyLanguageAndVoice(_state.value.selectedLanguage, _state.value.selectedVoiceName, _state.value.selectedGender)
         _state.value = _state.value.copy(
             isAiVoiceActive = false,
-            lastVoiceEngineLabel = "Android Neural TTS"
+            lastVoiceEngineLabel = "Android Neural TTS (${_state.value.selectedGender.label})"
         )
 
         val wavFile = File(context.cacheDir, "jarvis_utt_${System.currentTimeMillis()}.wav")
@@ -730,7 +828,7 @@ class FemaleVoiceManager(
                     }
                     val body = JSONObject()
                         .put("text", text)
-                        .put("voice", "female")
+                        .put("voice", _state.value.selectedGender.id)
                         .put("language", _state.value.selectedLanguage.bcp47)
                         .put("speed", _state.value.speed.toDouble())
                         .toString()
@@ -771,7 +869,6 @@ class FemaleVoiceManager(
                 _state.value = _state.value.copy(
                     errorMessage = "External TTS endpoint unreachable. Falling back to device voice."
                 )
-                // Retry locally with external URL temporarily bypassed
                 val engine = tts
                 if (engine != null && _state.value.ttsReady) {
                     val params = Bundle().apply {
@@ -784,10 +881,15 @@ class FemaleVoiceManager(
     }
 
     fun previewSelectedVoice() {
+        val identity = if (_state.value.selectedGender == VoiceGenderProfile.MALE) {
+            "JARVIS Orion"
+        } else {
+            "JARVIS Aria"
+        }
         val sample = when (_state.value.selectedLanguage) {
-            AssistantLanguage.BENGALI -> "নমস্কার, আমি জার্ভিস। আপনার সকল কাজে সাহায্য করতে আমি প্রস্তুত।"
-            AssistantLanguage.HINDI -> "नमस्ते, मैं जार्विस हूँ। आपकी सहायता के लिए हमेशा तैयार हूँ।"
-            else -> "Hello. I am JARVIS, your personal AI assistant. Systems are ready."
+            AssistantLanguage.BENGALI -> "নমস্কার, আমি $identity। আপনার সকল কাজে সাহায্য করতে আমি প্রস্তুত।"
+            AssistantLanguage.HINDI -> "नमस्ते, मैं $identity हूँ। आपकी सहायता के लिए हमेशा तैयार हूँ।"
+            else -> "Hello. I am $identity, your personal AI assistant. Systems are online."
         }
         speak(sample, interrupt = true)
     }
@@ -872,7 +974,7 @@ class FemaleVoiceManager(
         _state.value = _state.value.copy(continuousMode = enabled)
     }
 
-    fun startListening() {
+    fun startListening(owner: ActiveMicOwner = ActiveMicOwner.VOICE_ASSISTANT) {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             _state.value = _state.value.copy(
                 recognizerAvailable = false,
@@ -881,10 +983,11 @@ class FemaleVoiceManager(
             )
             return
         }
+        AudioSessionController.claimMicSession(context, owner)
         if (_state.value.isSpeaking) {
             stopSpeech()
         }
-        stopListening()
+        stopListeningInternal(releaseOwner = false)
 
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context).also {
             speechRecognizer = it
@@ -923,6 +1026,7 @@ class FemaleVoiceManager(
                     rmsLevel = 0f,
                     errorMessage = msg
                 )
+                onSpeechFailedCallback?.invoke(msg)
             }
 
             override fun onResults(results: Bundle?) {
@@ -945,6 +1049,8 @@ class FemaleVoiceManager(
                 )
                 if (transcript.isNotBlank()) {
                     onFinalTranscript(transcript)
+                } else {
+                    onSpeechFailedCallback?.invoke("No speech recognized.")
                 }
             }
 
@@ -955,32 +1061,46 @@ class FemaleVoiceManager(
                     .orEmpty()
                 if (partial.isNotBlank()) {
                     _state.value = _state.value.copy(partialTranscript = partial)
+                    onPartialTranscriptCallback?.invoke(partial)
                 }
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
-        val langTag = _state.value.selectedLanguage.bcp47
+        val lang = _state.value.selectedLanguage
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            if (_state.value.selectedLanguage != AssistantLanguage.AUTO) {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+            if (lang != AssistantLanguage.AUTO) {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.bcp47)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang.bcp47)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayListOf("en-US", "bn-BD", "hi-IN")
+                )
             }
         }
         runCatching { recognizer.startListening(intent) }
     }
 
     fun stopListening() {
+        stopListeningInternal(releaseOwner = true)
+    }
+
+    private fun stopListeningInternal(releaseOwner: Boolean) {
         speechRecognizer?.runCatching {
             stopListening()
             destroy()
         }
         speechRecognizer = null
         _state.value = _state.value.copy(isListening = false, rmsLevel = 0f)
+        if (releaseOwner) {
+            AudioSessionController.releaseMicSession(context, ActiveMicOwner.VOICE_ASSISTANT)
+        }
     }
 
     fun clearError() {
@@ -1009,6 +1129,7 @@ class FemaleVoiceManager(
                 isPaused = false,
                 liveAudioAmplitude = 0f
             )
+            onSpeechCompletedCallback?.invoke()
             if (_state.value.continuousMode) {
                 delay(320L)
                 if (_state.value.continuousMode && !_state.value.isSpeaking) {
@@ -1044,6 +1165,7 @@ class FemaleVoiceManager(
     }
 
     fun release() {
+        AudioSessionController.unregisterStopHandler(ActiveMicOwner.VOICE_ASSISTANT)
         stopListening()
         stopAudioPlaybackOnly()
         tts?.stop()

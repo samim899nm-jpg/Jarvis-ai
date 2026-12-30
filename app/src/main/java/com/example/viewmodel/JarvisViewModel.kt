@@ -1,8 +1,10 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -10,16 +12,20 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiCommandInterpreter
+import com.example.ai.AiStreamEvent
 import com.example.ai.AutomationStepSpec
+import com.example.ai.ChatTurn
 import com.example.ai.GeminiAiRepository
 import com.example.ai.JarvisAiDirectiveParser
 import com.example.ai.MemoryAndGreetingEngine
 import com.example.ai.ProactiveGreeting
+import com.example.ai.RealWebSearchClient
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
 import com.example.ai.SpeedMode
 import com.example.coding.CodingStudioController
 import com.example.controllers.AndroidDeviceController
+import com.example.controllers.AppCandidateResolution
 import com.example.controllers.DeviceTelemetryProvider
 import com.example.controllers.JarvisBackgroundCoordinator
 import com.example.data.local.ActionLogEntity
@@ -27,6 +33,7 @@ import com.example.data.local.ActionLogRepository
 import com.example.data.local.JarvisDatabase
 import com.example.data.local.JarvisMemoryEntity
 import com.example.data.local.JarvisUserPreferences
+import com.example.data.local.NoteEntity
 import com.example.data.local.ReminderEntity
 import com.example.data.local.UserPreferencesRepository
 import com.example.model.AccentPreset
@@ -35,10 +42,13 @@ import com.example.model.AiInterpretationResult
 import com.example.model.AiOrbState
 import com.example.model.AllowlistedActionId
 import com.example.model.AnimationQuality
+import com.example.model.AppDisambiguationState
 import com.example.model.AssistantLanguage
 import com.example.model.AssistantPersonality
+import com.example.model.CallState
 import com.example.model.CapturedNotification
 import com.example.model.CommandSource
+import com.example.model.ContactDisambiguationState
 import com.example.model.ContactItem
 import com.example.model.DeviceTelemetry
 import com.example.model.ExecutionOutcome
@@ -46,10 +56,13 @@ import com.example.model.InstalledAppInfo
 import com.example.model.JarvisToolId
 import com.example.model.PendingConfirmation
 import com.example.model.PermissionStatusItem
+import com.example.model.RecentLaunchedApp
 import com.example.model.SensitiveConfirmationCategory
 import com.example.model.StructuredAction
 import com.example.model.ThemeMode
 import com.example.model.VerificationStatus
+import com.example.model.VoiceGenderProfile
+import com.example.model.WebSearchResult
 import com.example.services.FloatingOverlayState
 import com.example.services.JarvisFloatingOverlayService
 import com.example.services.JarvisNotificationListenerService
@@ -57,10 +70,13 @@ import com.example.services.JarvisTaskNotifier
 import com.example.services.JarvisVoiceForegroundService
 import com.example.services.ReminderScheduler
 import com.example.services.VoiceForegroundServiceState
+import com.example.voice.AiCallController
+import com.example.voice.AiCallUiState
 import com.example.voice.ChatInputMicState
 import com.example.voice.ChatInputVoiceHelper
 import com.example.voice.FemaleVoiceManager
 import com.example.voice.FemaleVoiceUiState
+import com.example.voice.GeminiVoicePersona
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,6 +89,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+data class WebSearchUiState(
+    val query: String = "",
+    val results: List<WebSearchResult> = emptyList(),
+    val isSearching: Boolean = false,
+    val errorMessage: String? = null,
+    val engineUsed: String = ""
+)
 
 data class DeviceHubState(
     val telemetry: DeviceTelemetry = DeviceTelemetry(),
@@ -131,14 +155,23 @@ class JarvisViewModel(
         currentPrefs = { userPrefs.value }
     )
 
+    private lateinit var aiCallController: AiCallController
+
     private val femaleVoiceManager = FemaleVoiceManager(application) { transcript ->
-        handleUnifiedUserInput(transcript, CommandSource.VOICE)
+        if (this::aiCallController.isInitialized &&
+            aiCallController.state.value.callState != CallState.IDLE
+        ) {
+            aiCallController.submitRecognizedUserTurn(transcript)
+        } else {
+            handleUnifiedUserInput(transcript, CommandSource.VOICE)
+        }
     }
 
-    // Completely separate mic pipeline strictly for Chat composer — never triggers Voice Orb or Voice route
+    // Completely separate mic pipeline strictly for Chat composer — populates editable draft without auto-sending
     private val chatInputVoiceHelper = ChatInputVoiceHelper(application) { transcript ->
-        updateChatDraft("")
-        handleUnifiedUserInput(transcript, CommandSource.TEXT)
+        val existing = chatDraft.value.trimEnd()
+        val combined = if (existing.isBlank()) transcript else "$existing $transcript"
+        updateChatDraft(combined)
     }
 
     val chatMicState: StateFlow<ChatInputMicState> = chatInputVoiceHelper.state
@@ -217,26 +250,78 @@ class JarvisViewModel(
     val recentLogs: StateFlow<List<ActionLogEntity>> = actionLogRepo.recentActions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val orbState: StateFlow<AiOrbState> = combine(voiceState, chatController.state) { v, c ->
-        when {
-            v.isListening -> AiOrbState.LISTENING
-            v.isSpeaking -> AiOrbState.SPEAKING
-            c.isConnecting -> AiOrbState.CONNECTING
-            c.isStreaming || c.isAnalyzingVision || c.isAnalyzingBrowser || c.isCodingBusy -> AiOrbState.THINKING
-            c.lastError != null || v.errorMessage != null -> AiOrbState.ERROR
-            else -> AiOrbState.IDLE
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiOrbState.IDLE)
+    private val _webSearchState = MutableStateFlow(WebSearchUiState())
+    val webSearchState: StateFlow<WebSearchUiState> = _webSearchState.asStateFlow()
 
-    val liveAudioLevel: StateFlow<Float> = combine(voiceState, orbState) { v, orb ->
-        when (orb) {
-            AiOrbState.LISTENING -> v.rmsLevel
-            AiOrbState.SPEAKING -> v.liveAudioAmplitude
-            else -> 0f
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
+    private val _availableBrowsers = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
+    val availableBrowsers: StateFlow<List<InstalledAppInfo>> = _availableBrowsers.asStateFlow()
+
+    private val _appDisambiguation = MutableStateFlow<AppDisambiguationState?>(null)
+    val appDisambiguation: StateFlow<AppDisambiguationState?> = _appDisambiguation.asStateFlow()
+
+    private val _contactDisambiguation = MutableStateFlow<ContactDisambiguationState?>(null)
+    val contactDisambiguation: StateFlow<ContactDisambiguationState?> = _contactDisambiguation.asStateFlow()
+
+    private val _pendingDeepLinkRoute = MutableStateFlow<String?>(null)
+    val pendingDeepLinkRoute: StateFlow<String?> = _pendingDeepLinkRoute.asStateFlow()
+
+    private val _openNotesSignal = MutableStateFlow(0L)
+    val openNotesSignal: StateFlow<Long> = _openNotesSignal.asStateFlow()
+
+    private val _callSpeakerphoneOn = MutableStateFlow(true)
+    val callSpeakerphoneOn: StateFlow<Boolean> = _callSpeakerphoneOn.asStateFlow()
+
+    val notes: StateFlow<List<NoteEntity>> = db.noteDao().observeNotes()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val callState: StateFlow<AiCallUiState>
+
+    val orbState: StateFlow<AiOrbState>
+    val liveAudioLevel: StateFlow<Float>
 
     init {
+        aiCallController = AiCallController(
+            context = application,
+            scope = viewModelScope,
+            voiceManager = femaleVoiceManager,
+            onProcessUserTurn = { userText, onStreamDelta ->
+                processAiCallTurn(userText, onStreamDelta)
+            }
+        )
+        callState = aiCallController.state
+
+        orbState = combine(voiceState, chatController.state, callState) { v, c, call ->
+            when {
+                call.callState == CallState.CONNECTING -> AiOrbState.CONNECTING
+                call.callState != CallState.IDLE && call.isMuted -> AiOrbState.MUTED
+                call.callState == CallState.LISTENING -> AiOrbState.LISTENING
+                call.callState == CallState.THINKING -> AiOrbState.THINKING
+                call.callState == CallState.SPEAKING -> AiOrbState.SPEAKING
+                v.isListening -> AiOrbState.LISTENING
+                v.isSpeaking -> AiOrbState.SPEAKING
+                c.isConnecting -> AiOrbState.CONNECTING
+                c.isStreaming || c.isAnalyzingVision || c.isAnalyzingBrowser || c.isCodingBusy -> AiOrbState.THINKING
+                c.lastError != null || v.errorMessage != null -> AiOrbState.ERROR
+                else -> AiOrbState.IDLE
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiOrbState.IDLE)
+
+        liveAudioLevel = combine(voiceState, orbState) { v, orb ->
+            when (orb) {
+                AiOrbState.LISTENING -> v.rmsLevel
+                AiOrbState.SPEAKING, AiOrbState.CALLING -> v.liveAudioAmplitude
+                else -> 0f
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
+
+        controller.onOpenNotesScreen = {
+            _openNotesSignal.value = System.currentTimeMillis()
+        }
+
+        femaleVoiceManager.onPartialTranscriptCallback = { partial ->
+            aiCallController.updateLivePartialTranscript(partial)
+        }
+
         refreshSystemSnapshot()
 
         viewModelScope.launch {
@@ -252,7 +337,8 @@ class JarvisViewModel(
                     pitch = prefs.voicePitch,
                     speed = prefs.voiceSpeed,
                     volume = prefs.voiceVolume,
-                    externalProviderUrl = prefs.externalTtsUrl
+                    externalProviderUrl = prefs.externalTtsUrl,
+                    gender = prefs.voiceGender
                 )
                 val geminiKeys = modState.credentials
                     .filter { it.enabled && it.apiKey.isNotBlank() }
@@ -262,7 +348,8 @@ class JarvisViewModel(
                     apiKeys = geminiKeys,
                     ttsModelSlugs = ttsSlugs,
                     enabled = prefs.aiNaturalVoiceEnabled,
-                    personaName = prefs.geminiVoicePersona
+                    personaName = prefs.geminiVoicePersona,
+                    gender = prefs.voiceGender
                 )
             }
         }
@@ -427,6 +514,229 @@ class JarvisViewModel(
         loadContacts(query)
     }
 
+    fun requestDeepLinkRoute(route: String) {
+        if (route.isNotBlank()) {
+            _pendingDeepLinkRoute.value = route
+        }
+    }
+
+    fun consumeDeepLinkRoute() {
+        _pendingDeepLinkRoute.value = null
+    }
+
+    // Real-time AI Call controls
+    fun startAiCall() {
+        val prefs = userPrefs.value
+        aiCallController.startCall(prefs.userName, prefs.voiceGender)
+    }
+
+    fun endAiCall() = aiCallController.endCall()
+    fun toggleAiCallMute() = aiCallController.toggleMute()
+    fun triggerAiCallListen() = aiCallController.beginListeningTurn()
+    fun submitAiCallManualTurn(text: String) = aiCallController.submitRecognizedUserTurn(text)
+
+    fun toggleAiCallSpeakerphone() {
+        val next = !_callSpeakerphoneOn.value
+        _callSpeakerphoneOn.value = next
+        runCatching {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = next
+        }
+    }
+
+    private suspend fun processAiCallTurn(
+        userText: String,
+        onStreamDelta: (String) -> Unit
+    ): String {
+        val localMatch = withContext(Dispatchers.Default) {
+            localInterpreter.interpretCommand(userText)
+        }
+        val localAction = localMatch.action
+        if (localMatch.isAllowed && localAction != null) {
+            val cat = resolveSensitiveCategory(localAction)
+            if (localAction.requiresConfirmation && shouldConfirmCategory(cat)) {
+                _deviceState.value = _deviceState.value.copy(
+                    pendingConfirmation = PendingConfirmation(
+                        action = localAction,
+                        source = CommandSource.VOICE,
+                        promptTitle = "Confirm ${cat.label}",
+                        promptDetail = localAction.confirmationReason ?: localAction.summary,
+                        category = cat
+                    )
+                )
+                return "Please confirm ${localAction.summary} on screen."
+            }
+            val out = withContext(Dispatchers.Main) { controller.executeAction(localAction) }
+            recordOutcome(userText, CommandSource.VOICE, out, speakReply = false)
+            return out.spokenResponse.ifBlank { out.detail }
+        }
+
+        val apiKey = modelManager.getActiveGeminiKey().orEmpty()
+        if (apiKey.isBlank()) {
+            return "Please add an AI API key in Model Manager so I can answer during voice calls."
+        }
+
+        val prefs = userPrefs.value
+        val memContext = withContext(Dispatchers.IO) {
+            if (prefs.privacyStrictMode) "" else {
+                val mems = runCatching { db.memoryDao().getMemoriesSnapshot(40) }.getOrDefault(emptyList())
+                MemoryAndGreetingEngine.buildMemoryContext(
+                    memories = mems,
+                    currentSessionId = chatController.state.value.activeSessionId,
+                    recentAllMessages = emptyList(),
+                    currentPrompt = userText
+                )
+            }
+        }
+        val callHistory = aiCallController.state.value.transcriptTurns
+            .takeLast(8)
+            .filter { it.speaker == "user" || it.speaker == "assistant" }
+            .map { ChatTurn(it.speaker, it.text) }
+
+        val sysPrompt = aiRepo.buildSystemInstruction(
+            personality = prefs.personality,
+            language = prefs.language,
+            subject = "Live Voice Call",
+            speedMode = SpeedMode.FAST,
+            masterPrompt = prefs.masterPrompt,
+            phoneticBanglaEnabled = prefs.phoneticBanglaModeEnabled,
+            autoVoiceSpeechEnabled = true,
+            memoryContext = memContext,
+            extraContext = "Live phone call mode: keep responses natural, direct, conversational, and concise (1-4 sentences) for smooth speech playback unless deep detail is asked."
+        )
+
+        val buf = StringBuilder()
+        var errMsg: String? = null
+        aiRepo.streamChat(
+            apiKey = apiKey,
+            systemInstruction = sysPrompt,
+            history = callHistory,
+            userPrompt = userText,
+            temperature = prefs.aiTemperature,
+            maxTokens = minOf(prefs.speedMode.maxTokens, 1024),
+            timeoutMs = prefs.requestTimeoutSeconds.coerceIn(15, 90) * 1000,
+            providerHint = modelManager.state.value.activeProviderType
+        ).collect { ev ->
+            when (ev) {
+                is AiStreamEvent.Delta -> {
+                    buf.append(ev.textChunk)
+                    onStreamDelta(JarvisAiDirectiveParser.stripTagsForDisplay(buf.toString()))
+                }
+                is AiStreamEvent.Completed -> modelManager.recordActiveModelUsed(ev.modelUsed)
+                is AiStreamEvent.Error -> errMsg = ev.message
+            }
+        }
+
+        if (errMsg != null && buf.isBlank()) {
+            return errMsg ?: "I couldn't reach the AI service just now."
+        }
+        val (cleanReply, directives) = JarvisAiDirectiveParser.extractDirectives(buf.toString())
+        if (directives.isNotEmpty()) {
+            executeAiDirectives(directives)
+        }
+        return SpeechCleaner.forSpeech(cleanReply.ifBlank { "Done." })
+    }
+
+    // Real Web Search & Browser Launchers
+    fun performWebSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) return
+        _webSearchState.value = _webSearchState.value.copy(
+            query = clean,
+            isSearching = true,
+            errorMessage = null
+        )
+        viewModelScope.launch {
+            val res = RealWebSearchClient.search(clean, maxResults = 12)
+            _webSearchState.value = WebSearchUiState(
+                query = res.query,
+                results = res.results,
+                isSearching = false,
+                errorMessage = res.errorMessage,
+                engineUsed = res.engineUsed
+            )
+        }
+    }
+
+    fun loadBrowsers() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _availableBrowsers.value = controller.discoverBrowsers()
+        }
+    }
+
+    fun openUrlInExternalBrowser(url: String, browserPackageOrName: String? = null) {
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.Main) {
+                controller.openUrlInBrowser(url, browserPackageOrName)
+            }
+            recordOutcome("Open $url", CommandSource.MANUAL, out, speakReply = false)
+        }
+    }
+
+    // Notes CRUD
+    fun saveNote(title: String, content: String, id: Long = 0L, isPinned: Boolean = false) {
+        val cleanContent = content.trim()
+        val cleanTitle = title.trim().ifBlank { cleanContent.lineSequence().firstOrNull()?.take(48) ?: "Untitled Note" }
+        if (cleanContent.isBlank() && cleanTitle.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            db.noteDao().upsert(
+                NoteEntity(
+                    id = id,
+                    title = cleanTitle,
+                    content = cleanContent.ifBlank { cleanTitle },
+                    isPinned = isPinned,
+                    updatedAtMs = now,
+                    createdAtMs = now
+                )
+            )
+        }
+    }
+
+    fun toggleNotePinned(id: Long, pinned: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { db.noteDao().setPinned(id, pinned) }
+    }
+
+    fun toggleNoteDone(id: Long, done: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { db.noteDao().setChecklistDone(id, done) }
+    }
+
+    fun deleteNote(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.noteDao().deleteById(id) }
+    }
+
+    // Disambiguation Resolvers
+    fun resolveAppDisambiguation(app: InstalledAppInfo) {
+        _appDisambiguation.value = null
+        launchApp(app)
+    }
+
+    fun dismissAppDisambiguation() {
+        _appDisambiguation.value = null
+    }
+
+    fun resolveContactDisambiguation(contact: ContactItem, isSms: Boolean = false, bodyText: String = "") {
+        _contactDisambiguation.value = null
+        if (isSms) {
+            prepareSms(contact.phoneNumber, bodyText)
+        } else {
+            requestCall(contact.phoneNumber)
+        }
+    }
+
+    fun dismissContactDisambiguation() {
+        _contactDisambiguation.value = null
+    }
+
+    fun dismissCapturedNotification(key: String) {
+        JarvisNotificationListenerService.dismissNotification(key)
+    }
+
+    fun clearCapturedNotifications() {
+        JarvisNotificationListenerService.clearAllNotifications()
+    }
+
     // Voice delegations
     fun startVoiceListening() = femaleVoiceManager.startListening()
     fun stopVoiceListening() = femaleVoiceManager.stopListening()
@@ -450,9 +760,14 @@ class JarvisViewModel(
     }
     fun greetOnOrbTap() {
         val name = userPrefs.value.userName
+        val isMale = userPrefs.value.voiceGender == VoiceGenderProfile.MALE
         val msg = when (userPrefs.value.language) {
             AssistantLanguage.BENGALI -> "নমস্কার $name, আমি জার্ভিস। বলুন, কীভাবে সাহায্য করতে পারি?"
-            AssistantLanguage.HINDI -> "नमस्ते $name, मैं जार्विस हूँ। बताइए, मैं आपकी क्या मदद कर सकती हूँ?"
+            AssistantLanguage.HINDI -> if (isMale) {
+                "नमस्ते $name, मैं जार्विस हूँ। बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+            } else {
+                "नमस्ते $name, मैं जार्विस हूँ। बताइए, मैं आपकी क्या मदद कर सकती हूँ?"
+            }
             else -> "Hello $name. I am JARVIS. How can I help you today?"
         }
         speakIfEnabled(msg)
@@ -589,6 +904,36 @@ class JarvisViewModel(
                 }
                 val action = localMatch.action
                 if (localMatch.isAllowed && action != null) {
+                    if (action.actionId == AllowlistedActionId.OPEN_APP) {
+                        val appQuery = action.parameters["appName"].orEmpty()
+                        val resolution = withContext(Dispatchers.IO) {
+                            controller.resolveAppWithCandidates(appQuery)
+                        }
+                        if (resolution is AppCandidateResolution.AmbiguousMatches && resolution.candidates.size > 1) {
+                            _appDisambiguation.value = AppDisambiguationState(
+                                query = appQuery,
+                                reason = "Multiple apps match \"$appQuery\". Choose one to launch:",
+                                candidates = resolution.candidates
+                            )
+                            speakIfEnabled("I found a few matching apps for $appQuery. Please pick the one you want to open.")
+                            return@launch
+                        }
+                    } else if (action.actionId == AllowlistedActionId.CALL_CONTACT) {
+                        val target = action.parameters["target"].orEmpty()
+                        val matches = withContext(Dispatchers.IO) {
+                            controller.findMatchingContacts(target)
+                        }
+                        if (matches.size > 1) {
+                            _contactDisambiguation.value = ContactDisambiguationState(
+                                query = target,
+                                mode = "call",
+                                candidates = matches
+                            )
+                            speakIfEnabled("I found ${matches.size} contacts matching $target. Please select who to call.")
+                            return@launch
+                        }
+                    }
+
                     val category = resolveSensitiveCategory(action)
                     val mustConfirm = action.requiresConfirmation && shouldConfirmCategory(category)
                     if (mustConfirm) {
@@ -756,6 +1101,10 @@ class JarvisViewModel(
     fun setAnimationQuality(quality: AnimationQuality) = viewModelScope.launch { prefsRepo.setAnimationQuality(quality) }
     fun setLiteModeEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setLiteModeEnabled(enabled) }
     fun setCompactChatMode(compact: Boolean) = viewModelScope.launch { prefsRepo.setCompactChatMode(compact) }
+    fun setSplashEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setSplashEnabled(enabled) }
+    fun setVoiceGender(gender: VoiceGenderProfile) = viewModelScope.launch {
+        prefsRepo.setVoiceGender(gender, GeminiVoicePersona.defaultForGender(gender).voiceName)
+    }
     fun setSpeedMode(mode: SpeedMode) = viewModelScope.launch { prefsRepo.setSpeedMode(mode) }
     fun setMasterPrompt(prompt: String) = viewModelScope.launch { prefsRepo.setMasterPrompt(prompt) }
     fun setTemperatureAndMaxTokens(t: Float, max: Int) = viewModelScope.launch { prefsRepo.setTemperatureAndMaxTokens(t, max) }
@@ -926,7 +1275,12 @@ class JarvisViewModel(
         recordOutcome("Settings $settingsAction", CommandSource.MANUAL, out)
     }
 
-    private suspend fun recordOutcome(commandText: String, source: CommandSource, outcome: ExecutionOutcome) {
+    private suspend fun recordOutcome(
+        commandText: String,
+        source: CommandSource,
+        outcome: ExecutionOutcome,
+        speakReply: Boolean = true
+    ) {
         _deviceState.value = _deviceState.value.copy(lastOutcome = outcome)
         if (outcome.verificationStatus == VerificationStatus.NEEDS_PERMISSION ||
             outcome.verificationStatus == VerificationStatus.RESTRICTED_BY_OS
@@ -936,7 +1290,9 @@ class JarvisViewModel(
             }
         }
         refreshSystemSnapshot()
-        speakIfEnabled(outcome.spokenResponse)
+        if (speakReply) {
+            speakIfEnabled(outcome.spokenResponse)
+        }
         val timestampLabel = java.text.SimpleDateFormat("MMM d, yyyy h:mm a", java.util.Locale.getDefault())
             .format(java.util.Date())
         chatController.appendActionHistoryMessage(
@@ -975,6 +1331,7 @@ class JarvisViewModel(
     override fun onCleared() {
         super.onCleared()
         telemetryProvider.unregister()
+        aiCallController.release()
         femaleVoiceManager.release()
         chatInputVoiceHelper.release()
     }

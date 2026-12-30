@@ -441,11 +441,34 @@ class SettingsAndCommsController(
         return contacts.distinctBy { it.name to it.phoneNumber }
     }
 
+    fun findMatchingContacts(query: String): List<ContactItem> {
+        val clean = query.trim()
+        if (clean.isBlank()) return emptyList()
+        val all = loadContacts(clean)
+        if (all.isNotEmpty()) return all
+        // Fallback: load unfiltered batch and match locally case-insensitively
+        return loadContacts("").filter {
+            it.name.contains(clean, ignoreCase = true) ||
+                it.phoneNumber.filter { ch -> ch.isDigit() }.contains(clean.filter { ch -> ch.isDigit() }.ifEmpty { "___" })
+        }
+    }
+
     fun callTarget(target: String): ExecutionOutcome {
         val phoneNumber = if (target.any { it.isDigit() }) {
             target.filter { it.isDigit() || it == '+' }
         } else {
-            loadContacts(target).firstOrNull()?.phoneNumber.orEmpty()
+            val matches = findMatchingContacts(target)
+            if (matches.size > 1) {
+                return ExecutionOutcome(
+                    actionId = AllowlistedActionId.CALL_CONTACT.name,
+                    title = "Multiple Contacts Matched",
+                    detail = "Multiple contacts match \"$target\": ${matches.take(5).joinToString { "${it.name} (${it.phoneNumber})" }}.",
+                    verificationStatus = VerificationStatus.CONFIRMATION_REQUIRED,
+                    verifiedValue = matches.take(5).joinToString("|") { "${it.name}::${it.phoneNumber}" },
+                    spokenResponse = "Multiple contacts match $target. Please choose who to call."
+                )
+            }
+            matches.firstOrNull()?.phoneNumber.orEmpty()
         }
 
         if (phoneNumber.isBlank()) {

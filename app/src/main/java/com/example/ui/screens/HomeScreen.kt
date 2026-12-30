@@ -16,21 +16,32 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurCircular
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NoteAlt
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -47,6 +58,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +70,7 @@ import com.example.data.local.JarvisUserPreferences
 import com.example.model.AiOrbState
 import com.example.model.DeviceTelemetry
 import com.example.model.JarvisToolId
+import com.example.model.RecentLaunchedApp
 import com.example.ui.components.V3QuickActionTile
 import com.example.ui.components.V3SectionHeader
 import com.example.ui.components.V3StatusPill
@@ -90,7 +103,19 @@ fun HomeScreen(
     onToggleFloatingOrb: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenHistory: () -> Unit = {}
+    onOpenHistory: () -> Unit = {},
+    recentLaunchedApps: List<RecentLaunchedApp> = emptyList(),
+    onLaunchRecentApp: (RecentLaunchedApp) -> Unit = {},
+    onOpenAiCall: () -> Unit = {},
+    onOpenAiOrb: () -> Unit = {},
+    onOpenWebSearch: () -> Unit = {},
+    onOpenFiles: () -> Unit = {},
+    onOpenContacts: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
+    onOpenVoiceStudio: () -> Unit = {},
+    onOpenNotes: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
+    onOpenFloatingAssistant: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val greeting = remember {
@@ -219,6 +244,8 @@ fun HomeScreen(
                                 AiOrbState.SPEAKING -> "Speaking..."
                                 AiOrbState.THINKING -> "Thinking..."
                                 AiOrbState.CONNECTING -> "Connecting..."
+                                AiOrbState.CALLING -> "Live AI Call active"
+                                AiOrbState.MUTED -> "Microphone muted"
                                 AiOrbState.ERROR -> "Check connection or API key"
                                 AiOrbState.IDLE -> "Tap Orb to start voice or ask anything"
                             },
@@ -371,43 +398,193 @@ fun HomeScreen(
                         recentSessions.take(4).forEach { session ->
                             key(session.id) {
                                 V3SurfaceCard(
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                                onClick = { onOpenSession(session) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                    onClick = { onOpenSession(session) }
                                 ) {
                                     Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = if (session.isPinned) Icons.Rounded.PushPin else Icons.Rounded.GraphicEq,
-                                            contentDescription = null,
-                                            tint = if (session.isPinned) palette.accent else palette.textMuted,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Column {
-                                            Text(
-                                                text = session.title,
-                                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                                color = palette.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (session.isPinned) Icons.Rounded.PushPin else Icons.Rounded.GraphicEq,
+                                                contentDescription = null,
+                                                tint = if (session.isPinned) palette.accent else palette.textMuted,
+                                                modifier = Modifier.size(18.dp)
                                             )
-                                            Text(
-                                                text = "${session.modelId} • ${formatShortTime(session.updatedAt)}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = palette.textMuted
-                                            )
+                                            Column {
+                                                Text(
+                                                    text = session.title,
+                                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                                    color = palette.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${session.modelId} • ${formatShortTime(session.updatedAt)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.textMuted
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Cosmic Workspace Shortcuts Carousel (Contacts, Files, Notifications, Voice Studio, Notes, Floating, About)
+            item {
+                V3SectionHeader(title = "Command Modules", subtitle = "Phone control, studio & files")
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item {
+                        V3QuickActionTile(
+                            title = "AI Call",
+                            subtitle = "Live duplex voice",
+                            icon = Icons.Rounded.Call,
+                            tint = palette.accentCyan,
+                            onClick = onOpenAiCall,
+                            modifier = Modifier.width(128.dp).testTag("quick_call_tile")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "AI Orb",
+                            subtitle = "3D Neural Core",
+                            icon = Icons.Rounded.BlurCircular,
+                            tint = palette.accent,
+                            onClick = onOpenAiOrb,
+                            modifier = Modifier.width(124.dp).testTag("quick_orb_tile")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "Web Search",
+                            subtitle = "Live search & read",
+                            icon = Icons.Rounded.Public,
+                            tint = palette.accentSoft,
+                            onClick = onOpenWebSearch,
+                            modifier = Modifier.width(132.dp).testTag("quick_web_tile")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "Voice Studio",
+                            subtitle = "Male / Female",
+                            icon = Icons.Rounded.RecordVoiceOver,
+                            tint = palette.accent,
+                            onClick = onOpenVoiceStudio,
+                            modifier = Modifier.width(136.dp).testTag("hub_voice_studio")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "Contacts",
+                            subtitle = "Dial & SMS",
+                            icon = Icons.Rounded.Contacts,
+                            tint = palette.accentCyan,
+                            onClick = onOpenContacts,
+                            modifier = Modifier.width(126.dp).testTag("hub_contacts")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "Files & PDF",
+                            subtitle = "Render & ask AI",
+                            icon = Icons.Rounded.FolderOpen,
+                            tint = palette.accentSoft,
+                            onClick = onOpenFiles,
+                            modifier = Modifier.width(128.dp).testTag("hub_files")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "Alerts",
+                            subtitle = "Live feed",
+                            icon = Icons.Rounded.NotificationsActive,
+                            tint = palette.accent,
+                            onClick = onOpenNotifications,
+                            modifier = Modifier.width(120.dp).testTag("hub_notifications")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "Notes",
+                            subtitle = "Checklists",
+                            icon = Icons.Rounded.NoteAlt,
+                            tint = palette.accentCyan,
+                            onClick = onOpenNotes,
+                            modifier = Modifier.width(116.dp).testTag("hub_notes")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "Floating AI",
+                            subtitle = "Overlay orb",
+                            icon = Icons.Rounded.Layers,
+                            tint = palette.accentSoft,
+                            onClick = onOpenFloatingAssistant,
+                            modifier = Modifier.width(124.dp).testTag("hub_floating")
+                        )
+                    }
+                    item {
+                        V3QuickActionTile(
+                            title = "About 5.0",
+                            subtitle = "Capabilities",
+                            icon = Icons.Rounded.Info,
+                            tint = palette.textSecondary,
+                            onClick = onOpenAbout,
+                            modifier = Modifier.width(120.dp).testTag("hub_about")
+                        )
+                    }
+                }
+            }
+
+            if (recentLaunchedApps.isNotEmpty()) {
+                item {
+                    V3SectionHeader(
+                        title = "Recent Launched Apps",
+                        trailing = {
+                            TextButton(onClick = onOpenDeviceAssistant) {
+                                Text("All Apps", color = palette.accent)
+                            }
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(recentLaunchedApps.take(8), key = { it.packageName }) { recent ->
+                            V3SurfaceCard(
+                                onClick = { onLaunchRecentApp(recent) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.width(142.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = recent.appName,
+                                        tint = palette.accentCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = recent.appName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -481,6 +658,7 @@ fun toolIconFor(tool: JarvisToolId): ImageVector = when (tool) {
     JarvisToolId.QA_EXPERT -> Icons.Rounded.Quiz
     JarvisToolId.BRAINSTORMING -> Icons.Rounded.Lightbulb
     JarvisToolId.WEB_BROWSER -> Icons.Rounded.Public
+    JarvisToolId.NOTES_MANAGER -> Icons.Rounded.NoteAlt
 }
 
 private fun formatShortTime(ts: Long): String =

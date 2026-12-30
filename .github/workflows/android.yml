@@ -61,18 +61,18 @@ jobs:
       - name: Package and verify APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Jarvis-AI-v3.0.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Jarvis-5.0-debug.apk
           APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose dist/Jarvis-AI-v3.0.0-debug.apk
+            "$APKSIGNER" verify --verbose dist/Jarvis-5.0-debug.apk
           fi
-          ls -lh dist/Jarvis-AI-v3.0.0-debug.apk
+          ls -lh dist/Jarvis-5.0-debug.apk
 
       - name: Upload Jarvis AI APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Jarvis-AI-v3.0.0-debug-apk
-          path: dist/Jarvis-AI-v3.0.0-debug.apk
+          name: Jarvis-5.0-debug-apk
+          path: dist/Jarvis-5.0-debug.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -81,8 +81,8 @@ jobs:
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0-build-${{ github.run_number }}
-          name: JARVIS AI v3.0.0 (Build #${{ github.run_number }})
-          body: Automated Android APK build for JARVIS AI v3.0.0 from GitHub Actions.
-          files: dist/Jarvis-AI-v3.0.0-debug.apk
-          make_latest: true
+          tag_name: v5.0.0-build-${{ github.run_number }}
+          name: JARVIS AI v5.0.0 (Build #${{ github.run_number }})
+          body: Automated Android APK build for JARVIS AI 5.0 from GitHub Actions.
+          files: dist/Jarvis-5.0-debug.apk
+          make_latest: false

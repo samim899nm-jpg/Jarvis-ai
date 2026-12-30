@@ -1,5 +1,30 @@
 package com.example.model
 
+enum class VoiceGenderProfile(
+    val id: String,
+    val label: String,
+    val assistantTitle: String,
+    val promptPronounHint: String
+) {
+    FEMALE(
+        id = "female",
+        label = "Female AI",
+        assistantTitle = "JARVIS Aria (Female)",
+        promptPronounHint = "You are JARVIS, a poised, intelligent female AI assistant."
+    ),
+    MALE(
+        id = "male",
+        label = "Male AI",
+        assistantTitle = "JARVIS Orion (Male)",
+        promptPronounHint = "You are JARVIS, a composed, articulate male AI assistant."
+    );
+
+    companion object {
+        fun fromId(id: String): VoiceGenderProfile =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: FEMALE
+    }
+}
+
 enum class AssistantPersonality(
     val id: String,
     val label: String,
@@ -10,13 +35,13 @@ enum class AssistantPersonality(
         id = "professional",
         label = "Executive",
         description = "Poised, clear, articulate, and reliable personal assistant.",
-        systemPromptDirective = "You are JARVIS, a poised, intelligent, polite female AI assistant. Communicate clearly, concisely, and warmly without robotic filler."
+        systemPromptDirective = "You are JARVIS, a poised, intelligent, polite personal AI assistant. Communicate clearly, concisely, and naturally without robotic filler."
     ),
     WARM_COMPANION(
         id = "warm",
         label = "Warm & Natural",
         description = "Conversational, empathetic, and encouraging daily assistant.",
-        systemPromptDirective = "You are JARVIS, a warm, empathetic, approachable female AI assistant. Respond naturally and supportively."
+        systemPromptDirective = "You are JARVIS, a warm, empathetic, approachable AI assistant. Respond naturally and supportively."
     ),
     CONCISE_TACTICAL(
         id = "tactical",
@@ -28,7 +53,7 @@ enum class AssistantPersonality(
         id = "coding",
         label = "Engineering",
         description = "Deep technical rigor for architecture, debugging, and clean code.",
-        systemPromptDirective = "You are JARVIS, a senior female software engineer. Explain architecture cleanly, write production-ready code, and note edge cases."
+        systemPromptDirective = "You are JARVIS, a senior software engineer. Explain architecture cleanly, write production-ready code, and note edge cases."
     );
 
     companion object {
@@ -59,13 +84,15 @@ enum class AiOrbState(val label: String) {
     THINKING("Thinking"),
     SPEAKING("Speaking"),
     ERROR("Attention"),
-    CONNECTING("Connecting")
+    CONNECTING("Connecting"),
+    CALLING("Live Call"),
+    MUTED("Muted")
 }
 
 enum class AnimationQuality(val id: String, val label: String, val particleCount: Int, val targetFps: Int) {
-    HIGH("high", "High (60 FPS)", 28, 60),
-    BALANCED("balanced", "Balanced", 16, 40),
-    LOW("low", "Low-RAM Lite", 8, 24);
+    HIGH("high", "High (60 FPS)", 32, 60),
+    BALANCED("balanced", "Balanced", 18, 40),
+    LOW("low", "Low-RAM Lite", 10, 24);
 
     companion object {
         fun fromId(id: String): AnimationQuality =
@@ -85,14 +112,16 @@ enum class ThemeMode(val id: String, val label: String) {
 }
 
 enum class AccentPreset(val id: String, val label: String, val primaryHex: Long, val secondaryHex: Long) {
-    EMERALD("emerald", "Emerald", 0xFF10B981, 0xFF22D3EE),
-    SOFT_GREEN("soft_green", "Mint Emerald", 0xFF34D399, 0xFF10B981),
-    CYAN("cyan", "Ocean Cyan", 0xFF06B6D4, 0xFF34D399),
-    GRAPHITE("graphite", "Pure Graphite", 0xFF94A3B8, 0xFF10B981);
+    HOLO_PURPLE("holo_purple", "Holographic Purple & Blue", 0xFF8B5CF6, 0xFF38BDF8),
+    SAPPHIRE_SILVER("sapphire_silver", "Sapphire & Silver", 0xFF3B82F6, 0xFFCBD5E1),
+    CYAN("cyan", "Electric Cyan", 0xFF06B6D4, 0xFF8B5CF6),
+    EMERALD("emerald", "Emerald Matrix", 0xFF10B981, 0xFF22D3EE),
+    SOFT_GREEN("soft_green", "Mint Holo", 0xFF34D399, 0xFF38BDF8),
+    GRAPHITE("graphite", "Titanium Silver", 0xFF94A3B8, 0xFF60A5FA);
 
     companion object {
         fun fromId(id: String): AccentPreset =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: EMERALD
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: HOLO_PURPLE
     }
 }
 
@@ -135,7 +164,7 @@ enum class JarvisToolId(
     DOCUMENT_ANALYZER(
         "document",
         "Document Analyzer",
-        "Inspect text files, code, logs, and notes",
+        "Inspect PDFs, text files, code, logs, and notes",
         "Analyze this document thoroughly, extract key facts, risks, and action items:\n\n"
     ),
     IMAGE_UNDERSTANDING(
@@ -164,8 +193,14 @@ enum class JarvisToolId(
     ),
     WEB_BROWSER(
         "browser",
-        "Web Assistant",
-        "Open websites, read pages, and summarize articles",
+        "Web Search & Browser",
+        "Live search results, open in chosen browser, summarize",
+        ""
+    ),
+    NOTES_MANAGER(
+        "notes",
+        "Notes & Tasks",
+        "Voice notes, checklists, and fast search",
         ""
     );
 

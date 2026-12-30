@@ -22,84 +22,114 @@ data class JarvisPalette(
     val surface: Color,
     val surfaceElevated: Color,
     val surfaceSubtle: Color,
+    val glassSurface: Color,
+    val glassBorder: Color,
     val border: Color,
     val borderStrong: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
+    val silver: Color,
     val accent: Color,
     val accentSoft: Color,
     val accentCyan: Color,
+    val purpleGlow: Color,
+    val blueGlow: Color,
     val onAccent: Color,
     val danger: Color,
     val warning: Color,
+    val success: Color,
     val userBubble: Color,
     val assistantBubble: Color
 )
 
 private fun buildDarkPalette(preset: AccentPreset): JarvisPalette {
     val accent = Color(preset.primaryHex)
-    val cyan = Color(preset.secondaryHex)
+    val secondary = Color(preset.secondaryHex)
+    val softAccent = when (preset) {
+        AccentPreset.HOLO_PURPLE -> Color(0xFFA78BFA)
+        AccentPreset.SAPPHIRE_SILVER -> Color(0xFF93C5FD)
+        AccentPreset.EMERALD, AccentPreset.SOFT_GREEN -> Color(0xFF34D399)
+        else -> Color(0xFF60A5FA)
+    }
     return JarvisPalette(
         isDark = true,
-        bgBase = Color(0xFF060708),
-        surface = Color(0xFF111417),
-        surfaceElevated = Color(0xFF191E23),
-        surfaceSubtle = Color(0xFF0D1013),
-        border = Color(0xFF232A31),
-        borderStrong = Color(0xFF323C46),
-        textPrimary = Color(0xFFF3F6F8),
-        textSecondary = Color(0xFF9CA8B4),
-        textMuted = Color(0xFF6B7785),
+        bgBase = Color(0xFF040611),
+        surface = Color(0xFF0B1024),
+        surfaceElevated = Color(0xFF131B38),
+        surfaceSubtle = Color(0xFF080C1C),
+        glassSurface = Color(0xCC0D132B),
+        glassBorder = Color(0x4D94A3B8),
+        border = Color(0xFF232D52),
+        borderStrong = Color(0xFF39487A),
+        textPrimary = Color(0xFFF1F5F9),
+        textSecondary = Color(0xFFCBD5E1),
+        textMuted = Color(0xFF7C8DB0),
+        silver = Color(0xFFE2E8F0),
         accent = accent,
-        accentSoft = Color(0xFF34D399),
-        accentCyan = cyan,
-        onAccent = Color(0xFF031A11),
-        danger = Color(0xFFEF4444),
+        accentSoft = softAccent,
+        accentCyan = secondary,
+        purpleGlow = Color(0xFF8B5CF6),
+        blueGlow = Color(0xFF38BDF8),
+        onAccent = Color(0xFFF8FAFC),
+        danger = Color(0xFFF43F5E),
         warning = Color(0xFFF59E0B),
-        userBubble = Color(0xFF152922),
-        assistantBubble = Color(0xFF111417)
+        success = Color(0xFF10B981),
+        userBubble = Color(0xFF1B1945),
+        assistantBubble = Color(0xFF0E152E)
     )
 }
 
 private fun buildLightPalette(preset: AccentPreset): JarvisPalette {
     val accent = when (preset) {
+        AccentPreset.HOLO_PURPLE -> Color(0xFF6D28D9)
+        AccentPreset.SAPPHIRE_SILVER -> Color(0xFF2563EB)
         AccentPreset.CYAN -> Color(0xFF0891B2)
         AccentPreset.GRAPHITE -> Color(0xFF334155)
         else -> Color(0xFF059669)
     }
-    val cyan = Color(0xFF0E7490)
+    val secondary = when (preset) {
+        AccentPreset.HOLO_PURPLE -> Color(0xFF0284C7)
+        AccentPreset.SAPPHIRE_SILVER -> Color(0xFF475569)
+        else -> Color(0xFF0E7490)
+    }
     return JarvisPalette(
         isDark = false,
-        bgBase = Color(0xFFF6F8FA),
+        bgBase = Color(0xFFF4F6FC),
         surface = Color(0xFFFFFFFF),
-        surfaceElevated = Color(0xFFF0F4F8),
-        surfaceSubtle = Color(0xFFE9EEF3),
-        border = Color(0xFFE2E8F0),
-        borderStrong = Color(0xFFCBD5E1),
+        surfaceElevated = Color(0xFFEEF2FF),
+        surfaceSubtle = Color(0xFFE2E8F8),
+        glassSurface = Color(0xE6FFFFFF),
+        glassBorder = Color(0x556D28D9),
+        border = Color(0xFFD7DFF2),
+        borderStrong = Color(0xFFB7C4E6),
         textPrimary = Color(0xFF0F172A),
-        textSecondary = Color(0xFF475569),
+        textSecondary = Color(0xFF334155),
         textMuted = Color(0xFF64748B),
+        silver = Color(0xFF475569),
         accent = accent,
-        accentSoft = Color(0xFF10B981),
-        accentCyan = cyan,
+        accentSoft = Color(0xFF7C3AED),
+        accentCyan = secondary,
+        purpleGlow = Color(0xFF7C3AED),
+        blueGlow = Color(0xFF0284C7),
         onAccent = Color(0xFFFFFFFF),
         danger = Color(0xFFDC2626),
         warning = Color(0xFFD97706),
-        userBubble = Color(0xFFD1FAE5),
+        success = Color(0xFF059669),
+        userBubble = Color(0xFFEDE9FE),
         assistantBubble = Color(0xFFFFFFFF)
     )
 }
 
 val LocalJarvisPalette = staticCompositionLocalOf {
-    buildDarkPalette(AccentPreset.EMERALD)
+    buildDarkPalette(AccentPreset.HOLO_PURPLE)
 }
 
 val JarvisShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable

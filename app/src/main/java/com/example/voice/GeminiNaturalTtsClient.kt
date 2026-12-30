@@ -2,6 +2,7 @@ package com.example.voice
 
 import android.util.Base64
 import android.util.Log
+import com.example.model.VoiceGenderProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -19,20 +20,29 @@ private const val GEMINI_TTS_BASE = "https://generativelanguage.googleapis.com/v
 enum class GeminiVoicePersona(
     val voiceName: String,
     val label: String,
-    val toneDescription: String
+    val toneDescription: String,
+    val gender: VoiceGenderProfile
 ) {
-    AOEDE("Aoede", "Aoede • Warm Natural", "Warm, human-like, expressive assistant"),
-    KORE("Kore", "Kore • Clear Natural", "Clear, confident, studio-grade voice"),
-    LEDA("Leda", "Leda • Gentle & Bright", "Soft, friendly, pleasant conversational tone"),
-    ZEPHYR("Zephyr", "Zephyr • Crisp Pro", "Crisp, modern, natural pacing"),
-    PUCK("Puck", "Puck • Friendly Male", "Upbeat, warm, conversational male voice"),
-    CHARON("Charon", "Charon • Deep Male", "Calm, deep, rich male voice");
+    AOEDE("Aoede", "Aoede • Warm Female", "Warm, human-like, expressive female voice", VoiceGenderProfile.FEMALE),
+    KORE("Kore", "Kore • Clear Female", "Clear, confident, studio-grade female voice", VoiceGenderProfile.FEMALE),
+    LEDA("Leda", "Leda • Gentle Female", "Soft, friendly, bright female voice", VoiceGenderProfile.FEMALE),
+    ZEPHYR("Zephyr", "Zephyr • Crisp Female", "Crisp, modern, balanced female voice", VoiceGenderProfile.FEMALE),
+    CHARON("Charon", "Charon • Deep Male", "Calm, deep, authoritative male voice", VoiceGenderProfile.MALE),
+    PUCK("Puck", "Puck • Friendly Male", "Upbeat, warm, conversational male voice", VoiceGenderProfile.MALE),
+    FENRIR("Fenrir", "Fenrir • Dynamic Male", "Clear, expressive, energetic male voice", VoiceGenderProfile.MALE),
+    ORUS("Orus", "Orus • Steady Male", "Measured, composed, refined male voice", VoiceGenderProfile.MALE);
 
     companion object {
         fun fromName(name: String?): GeminiVoicePersona {
             if (name.isNullOrBlank()) return AOEDE
             return entries.firstOrNull { it.voiceName.equals(name.trim(), ignoreCase = true) } ?: AOEDE
         }
+
+        fun forGender(gender: VoiceGenderProfile): List<GeminiVoicePersona> =
+            entries.filter { it.gender == gender }
+
+        fun defaultForGender(gender: VoiceGenderProfile): GeminiVoicePersona =
+            if (gender == VoiceGenderProfile.MALE) CHARON else AOEDE
     }
 }
 

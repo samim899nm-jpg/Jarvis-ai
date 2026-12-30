@@ -51,6 +51,9 @@ import com.example.data.local.JarvisDatabase
 import com.example.data.local.JarvisUserPreferences
 import com.example.data.local.UserPreferencesRepository
 import com.example.model.AssistantLanguage
+import com.example.model.VoiceGenderProfile
+import com.example.voice.ActiveMicOwner
+import com.example.voice.AudioSessionController
 import com.example.voice.VoiceCatalogAdvisor
 import com.example.voice.VoiceOptionItem
 import kotlinx.coroutines.CancellationException
@@ -130,6 +133,10 @@ class JarvisFloatingOverlayService : Service() {
         prefsRepo = UserPreferencesRepository(this)
         db = JarvisDatabase.getInstance(this)
         createNotificationChannel()
+        AudioSessionController.registerStopHandler(ActiveMicOwner.FLOATING_OVERLAY) {
+            runCatching { speechRecognizer?.stopListening() }
+            isListeningVoice = false
+        }
 
         tts = TextToSpeech(this) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
@@ -179,8 +186,8 @@ class JarvisFloatingOverlayService : Service() {
     private fun applySavedFemaleTts(prefs: JarvisUserPreferences) {
         val engine = tts ?: return
         val locale = when (prefs.language) {
-            AssistantLanguage.BENGALI -> Locale("bn", "BD")
-            AssistantLanguage.HINDI -> Locale("hi", "IN")
+            AssistantLanguage.BENGALI -> Locale.forLanguageTag("bn-BD")
+            AssistantLanguage.HINDI -> Locale.forLanguageTag("hi-IN")
             else -> Locale.US
         }
         engine.language = locale
@@ -191,24 +198,34 @@ class JarvisFloatingOverlayService : Service() {
         if (voices.isEmpty()) return
 
         val options = voices.map { v ->
-            val female = VoiceCatalogAdvisor.isFemaleVoiceDescriptor(v.name, v.features ?: emptySet())
+            val feats = v.features ?: emptySet()
+            val female = VoiceCatalogAdvisor.isFemaleVoiceDescriptor(v.name, feats)
+            val male = VoiceCatalogAdvisor.isExplicitlyMaleDescriptor(v.name, feats)
             VoiceOptionItem(
                 name = v.name,
                 displayLabel = v.name,
                 localeTag = v.locale.toLanguageTag(),
                 isFemaleHeuristic = female,
-                requiresNetwork = v.isNetworkConnectionRequired
+                isMaleHeuristic = male,
+                requiresNetwork = v.isNetworkConnectionRequired,
+                qualityScore = v.quality
             )
         }
-        val advice = VoiceCatalogAdvisor.resolveBestFemaleVoice(
+        val advice = VoiceCatalogAdvisor.resolveVoiceForProfile(
             voices = options,
             language = prefs.language,
+            gender = prefs.voiceGender,
             requestedVoiceName = prefs.voiceName
         )
         val matched = voices.firstOrNull { it.name == advice.selectedVoiceName }
             ?: voices.firstOrNull {
-                it.locale.language.equals(locale.language, ignoreCase = true) &&
-                    VoiceCatalogAdvisor.isFemaleVoiceDescriptor(it.name, it.features ?: emptySet())
+                val feats = it.features ?: emptySet()
+                val ok = if (prefs.voiceGender == VoiceGenderProfile.MALE) {
+                    VoiceCatalogAdvisor.isExplicitlyMaleDescriptor(it.name, feats)
+                } else {
+                    VoiceCatalogAdvisor.isFemaleVoiceDescriptor(it.name, feats)
+                }
+                it.locale.language.equals(locale.language, ignoreCase = true) && ok
             }
         if (matched != null) {
             engine.voice = matched
@@ -356,18 +373,18 @@ class JarvisFloatingOverlayService : Service() {
             text = "J5"
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#6EE7B7"))
+            setTextColor(Color.parseColor("#E2E8F0"))
             gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    Color.parseColor("#CC0E241E"),
-                    Color.parseColor("#CC070B0E")
+                    Color.parseColor("#E61A1038"),
+                    Color.parseColor("#E6060B1E")
                 )
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#8834D399"))
+                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#AA8B5CF6"))
             }
             elevation = dp(8).toFloat()
         }
@@ -473,9 +490,9 @@ class JarvisFloatingOverlayService : Service() {
         val core = orbCoreView ?: return
 
         val (coreHex, midHex, edgeHex, textHex) = when (mode) {
-            OrbVisualMode.IDLE -> listOf("#CC10B981", "#5534D399", "#0010B981", "#6EE7B7")
-            OrbVisualMode.LISTENING -> listOf("#E622D3EE", "#7738BDF8", "#0022D3EE", "#67E8F9")
-            OrbVisualMode.WORKING -> listOf("#DD818CF8", "#6622D3EE", "#00818CF8", "#A5B4FC")
+            OrbVisualMode.IDLE -> listOf("#CC8B5CF6", "#6638BDF8", "#008B5CF6", "#E2E8F0")
+            OrbVisualMode.LISTENING -> listOf("#E638BDF8", "#778B5CF6", "#0038BDF8", "#7DD3FC")
+            OrbVisualMode.WORKING -> listOf("#DDA78BFA", "#6638BDF8", "#00A78BFA", "#C4B5FD")
             OrbVisualMode.ERROR -> listOf("#DDF59E0B", "#66EF4444", "#00F59E0B", "#FCD34D")
         }
 
@@ -607,11 +624,11 @@ class JarvisFloatingOverlayService : Service() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            layoutParams = LinearLayout.LayoutParams(dp(312), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(316), LinearLayout.LayoutParams.WRAP_CONTENT)
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
-                setColor(Color.parseColor("#F50D1013"))
-                setStroke(dp(1), Color.parseColor("#10B981"))
+                setColor(Color.parseColor("#F5090E22"))
+                setStroke(dp(1), Color.parseColor("#8B5CF6"))
             }
             elevation = dp(14).toFloat()
         }
@@ -621,13 +638,13 @@ class JarvisFloatingOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "JARVIS 5 Orb"
+            text = "JARVIS 5.0 Orb"
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F3F6F8"))
+            setTextColor(Color.parseColor("#F3F6FF"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val minBtn = makePillButton("Min", "#191E23", "#9CA8B4") { togglePanelExpanded() }
+        val minBtn = makePillButton("Min", "#141B34", "#B6C2E2") { togglePanelExpanded() }
         val stopCmd = makePillButton("Stop", "#2A1215", "#FBBF24") {
             coordinator.stopAutomation()
             activeCommandJob?.cancel()
@@ -637,11 +654,11 @@ class JarvisFloatingOverlayService : Service() {
             updateOverlayStatus("Stopped.")
         }.apply { visibility = View.GONE }
         stopCommandBtn = stopCmd
-        val retryBtn = makePillButton("Retry", "#103224", "#34D399") {
+        val retryBtn = makePillButton("Retry", "#1C1436", "#A78BFA") {
             if (lastCommandText.isNotBlank()) runBackgroundCommand(lastCommandText)
         }.apply { visibility = View.GONE }
         retryOverlayBtn = retryBtn
-        val closeBtn = makePillButton("Close", "#2A1215", "#EF4444") { stopSelfCleanly() }
+        val closeBtn = makePillButton("Close", "#2A1215", "#F87171") { stopSelfCleanly() }
         headerRow.addView(title)
         headerRow.addView(stopCmd)
         headerRow.addView(retryBtn)
@@ -699,7 +716,7 @@ class JarvisFloatingOverlayService : Service() {
         accSetupBtn = enableAccBtn
         panel.addView(enableAccBtn)
 
-        // Quick Action Row 1: Voice + Fix Code
+        // Quick Action Row 1: Voice + AI Call + Fix Code
         val actionsRow1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -707,11 +724,23 @@ class JarvisFloatingOverlayService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        val voiceBtn = makeActionBtn("Voice", "#10B981", Color.parseColor("#031A11")) { startOverlayVoiceInput() }
-        val fixBtn = makeActionBtn("Fix Code", "#22D3EE", Color.parseColor("#031A11")) {
+        val voiceBtn = makeActionBtn("Voice", "#8B5CF6", Color.parseColor("#FFFFFF")) { startOverlayVoiceInput() }
+        val callBtn = makeActionBtn("AI Call", "#38BDF8", Color.parseColor("#040611")) {
+            togglePanelExpanded()
+            runCatching {
+                startActivity(
+                    Intent(this, MainActivity::class.java).apply {
+                        putExtra(EXTRA_OPEN_ROUTE, "ai_call")
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                )
+            }
+        }
+        val fixBtn = makeActionBtn("Fix Screen", "#1E2646", Color.parseColor("#E2E8F0")) {
             runBackgroundCommand("Inspect visible code or error on screen, fix it cleanly, and return the complete corrected code.")
         }
         actionsRow1.addView(voiceBtn)
+        actionsRow1.addView(callBtn)
         actionsRow1.addView(fixBtn)
         panel.addView(actionsRow1)
 
@@ -723,10 +752,10 @@ class JarvisFloatingOverlayService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
-        val explainBtn = makeActionBtn("Explain Screen", "#191E23", Color.parseColor("#34D399")) {
+        val explainBtn = makeActionBtn("Explain Screen", "#141B34", Color.parseColor("#A78BFA")) {
             runBackgroundCommand("Read what is visible on my screen and explain or answer clearly.")
         }
-        val openMainBtn = makeActionBtn("Open App", "#191E23", Color.parseColor("#F3F6F8")) {
+        val openMainBtn = makeActionBtn("Open Jarvis", "#141B34", Color.parseColor("#F3F6FF")) {
             togglePanelExpanded()
             runCatching {
                 startActivity(
@@ -750,20 +779,20 @@ class JarvisFloatingOverlayService : Service() {
             ).apply { topMargin = dp(10) }
         }
         val et = EditText(this).apply {
-            hint = "Ask JARVIS..."
-            setHintTextColor(Color.parseColor("#6B7785"))
-            setTextColor(Color.parseColor("#F3F6F8"))
+            hint = "Ask JARVIS 5.0..."
+            setHintTextColor(Color.parseColor("#7D8BAE"))
+            setTextColor(Color.parseColor("#F3F6FF"))
             textSize = 13f
             setPadding(dp(12), dp(9), dp(12), dp(9))
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#111417"))
-                setStroke(1, Color.parseColor("#323C46"))
+                setColor(Color.parseColor("#0D132A"))
+                setStroke(1, Color.parseColor("#334474"))
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         commandInput = et
-        val sendBtn = makePillButton("Send", "#10B981", "#031A11") {
+        val sendBtn = makePillButton("Send", "#8B5CF6", "#FFFFFF") {
             val txt = et.text?.toString()?.trim().orEmpty()
             if (txt.isNotBlank()) {
                 et.setText("")
@@ -836,6 +865,7 @@ class JarvisFloatingOverlayService : Service() {
             return
         }
 
+        AudioSessionController.claimMicSession(this, ActiveMicOwner.FLOATING_OVERLAY)
         speechRecognizer?.destroy()
         speechRecognizer = runCatching {
             SpeechRecognizer.createSpeechRecognizer(this).apply {
@@ -855,6 +885,7 @@ class JarvisFloatingOverlayService : Service() {
                     }
                     override fun onError(error: Int) {
                         isListeningVoice = false
+                        AudioSessionController.releaseMicSession(this@JarvisFloatingOverlayService, ActiveMicOwner.FLOATING_OVERLAY)
                         setOrbVisualMode(OrbVisualMode.IDLE)
                         val reason = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
@@ -867,6 +898,7 @@ class JarvisFloatingOverlayService : Service() {
                     }
                     override fun onResults(results: Bundle?) {
                         isListeningVoice = false
+                        AudioSessionController.releaseMicSession(this@JarvisFloatingOverlayService, ActiveMicOwner.FLOATING_OVERLAY)
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                         if (text.isNotBlank()) {
                             runBackgroundCommand(text)
@@ -887,6 +919,7 @@ class JarvisFloatingOverlayService : Service() {
         }.getOrNull()
 
         if (speechRecognizer == null) {
+            AudioSessionController.releaseMicSession(this, ActiveMicOwner.FLOATING_OVERLAY)
             setOrbVisualMode(OrbVisualMode.ERROR)
             updateOverlayStatus("Could not initialize SpeechRecognizer. Type your prompt below.")
             return
@@ -898,6 +931,12 @@ class JarvisFloatingOverlayService : Service() {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             if (latestPrefs.language != AssistantLanguage.AUTO) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, latestPrefs.language.bcp47)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayListOf("en-US", "bn-BD", "hi-IN")
+                )
             }
         }
         runCatching { speechRecognizer?.startListening(intent) }
@@ -988,6 +1027,8 @@ class JarvisFloatingOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        AudioSessionController.unregisterStopHandler(ActiveMicOwner.FLOATING_OVERLAY)
+        AudioSessionController.releaseMicSession(this, ActiveMicOwner.FLOATING_OVERLAY)
         glowAnimator?.cancel()
         glowAnimator = null
         activeCommandJob?.cancel()
@@ -1085,6 +1126,7 @@ class JarvisFloatingOverlayService : Service() {
         private const val NOTIFICATION_ID = 4118
         const val ACTION_START = "com.example.action.OVERLAY_START"
         const val ACTION_STOP = "com.example.action.OVERLAY_STOP"
+        const val EXTRA_OPEN_ROUTE = "com.example.extra.OPEN_ROUTE"
 
         private val _overlayState = MutableStateFlow(FloatingOverlayState())
         val overlayState: StateFlow<FloatingOverlayState> = _overlayState.asStateFlow()

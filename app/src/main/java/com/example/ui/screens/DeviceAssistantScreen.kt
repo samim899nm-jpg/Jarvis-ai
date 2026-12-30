@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.media.AudioManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,11 +18,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.FlashlightOn
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,11 +53,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.CapturedNotification
 import com.example.model.InstalledAppInfo
+import com.example.model.RecentLaunchedApp
 import com.example.ui.components.V3SectionHeader
 import com.example.ui.components.V3StatusPill
 import com.example.ui.components.V3SurfaceCard
@@ -80,12 +88,18 @@ fun DeviceAssistantScreen(
     onSearchContacts: (String) -> Unit,
     onCallContact: (String) -> Unit,
     onSmsContact: (String, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    recentLaunchedApps: List<RecentLaunchedApp> = emptyList(),
+    onLaunchRecentApp: (RecentLaunchedApp) -> Unit = {},
+    availableBrowsers: List<InstalledAppInfo> = emptyList(),
+    onOpenNotificationsScreen: () -> Unit = {},
+    onOpenContactsScreen: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val palette = LocalJarvisPalette.current
     val t = deviceState.telemetry
     var activeTab by remember { mutableIntStateOf(0) } // 0=Controls, 1=Apps & Contacts, 2=Accessibility Wizard
+    var appFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Browsers, 2=System, 3=Disabled
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -246,22 +260,70 @@ fun DeviceAssistantScreen(
                     }
 
                     1 -> {
+                        if (recentLaunchedApps.isNotEmpty()) {
+                            item {
+                                V3SectionHeader(title = "Recently Opened Apps")
+                                Spacer(Modifier.height(6.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(recentLaunchedApps.take(8), key = { it.packageName }) { recent ->
+                                        V3SurfaceCard(
+                                            onClick = { onLaunchRecentApp(recent) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = palette.accentCyan, modifier = Modifier.size(16.dp))
+                                                Text(recent.appName, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             OutlinedTextField(
                                 value = deviceState.appSearchQuery,
                                 onValueChange = onSearchApps,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag("device_app_search"),
                                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                                placeholder = { Text("Search installed apps...") },
+                                placeholder = { Text("Search all installed apps...") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp)
                             )
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    "All (${deviceState.installedApps.size})",
+                                    "Browsers (${availableBrowsers.size})",
+                                    "System",
+                                    "Disabled"
+                                ).forEachIndexed { idx, label ->
+                                    item {
+                                        FilterChip(
+                                            selected = appFilter == idx,
+                                            onClick = { appFilter = idx },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        val filteredApps = deviceState.installedApps.filter {
-                            deviceState.appSearchQuery.isBlank() ||
-                                it.appName.contains(deviceState.appSearchQuery, true) ||
-                                it.packageName.contains(deviceState.appSearchQuery, true)
-                        }.take(18)
+                        val browserPkgs = availableBrowsers.map { it.packageName }.toSet()
+                        val filteredApps = deviceState.installedApps.filter { app ->
+                            val matchesSearch = deviceState.appSearchQuery.isBlank() ||
+                                app.appName.contains(deviceState.appSearchQuery, true) ||
+                                app.packageName.contains(deviceState.appSearchQuery, true)
+                            val matchesCat = when (appFilter) {
+                                1 -> app.isBrowser || app.packageName in browserPkgs
+                                2 -> app.isSystemApp
+                                3 -> !app.isEnabled
+                                else -> true
+                            }
+                            matchesSearch && matchesCat
+                        }.take(40)
 
                         items(filteredApps, key = { it.packageName }) { app ->
                             V3SurfaceCard(
@@ -273,9 +335,36 @@ fun DeviceAssistantScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(app.appName, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = palette.textPrimary)
-                                        Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (app.iconBitmap != null) {
+                                            Image(
+                                                bitmap = app.iconBitmap.asImageBitmap(),
+                                                contentDescription = app.appName,
+                                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp))
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.Apps, contentDescription = null, tint = palette.accentCyan, modifier = Modifier.size(26.dp))
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = app.appName,
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (!app.isEnabled) "${app.packageName} • Disabled" else app.packageName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (!app.isEnabled) palette.warning else palette.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                     Icon(Icons.Rounded.OpenInNew, contentDescription = "Launch", tint = palette.accent)
                                 }
@@ -283,7 +372,14 @@ fun DeviceAssistantScreen(
                         }
 
                         item {
-                            V3SectionHeader(title = "Contacts Quick Reach")
+                            V3SectionHeader(
+                                title = "Contacts Quick Reach",
+                                trailing = {
+                                    OutlinedButton(onClick = onOpenContactsScreen) {
+                                        Text("Open Contacts")
+                                    }
+                                }
+                            )
                             Spacer(Modifier.height(6.dp))
                             OutlinedTextField(
                                 value = deviceState.contactSearchQuery,
@@ -380,11 +476,20 @@ fun DeviceAssistantScreen(
                                     )
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                OutlinedButton(
-                                    onClick = { onOpenSystemSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Open Notification Access Settings")
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { onOpenSystemSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Access Settings")
+                                    }
+                                    Button(
+                                        onClick = onOpenNotificationsScreen,
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                    ) {
+                                        Text("Open Feed")
+                                    }
                                 }
                                 if (notifications.isNotEmpty()) {
                                     Spacer(Modifier.height(8.dp))

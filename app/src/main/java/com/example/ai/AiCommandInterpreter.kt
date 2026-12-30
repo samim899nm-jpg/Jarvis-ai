@@ -95,23 +95,26 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
         if (isMultiStep) return null
 
         val normalized = cleaned
-            .replace(Regex("^(amake|amar|amr|tumi|apni|please|kindly|ektu|ekto|bhai|দয়া করে|আমার|আমাকে|তুমি)\\s+"), "")
+            .replace(Regex("^(can you|could you|would you|will you|please|kindly|jarvis)\\s+"), "")
+            .replace(Regex("^(amake|amar|amr|tumi|apni|please|kindly|ektu|ekto|bhai|দয়া করে|আমার|আমাকে|তুমি|আপনি)\\s+"), "")
             .trim()
 
-        val prefixMatch = Regex("^(open|launch|start|run|kholo|khule dao|khulun|chalu koro|chalao|go to|visit|খোলো|খুলে দাও|খুলুন|ওপেন করো|চালু করো)\\s+(.+)$")
+        val prefixMatch = Regex("^(open|launch|start|run|kholo|khule dao|khule debe|khulun|chalu koro|chalu korbe|chalao|go to|visit|খোলো|খুলে দাও|খুলে দেবে|খুলুন|ওপেন করো|চালু করো)\\s+(.+)$")
             .find(normalized)
         if (prefixMatch != null) {
             return prefixMatch.groupValues[2]
-                .replace(Regex("\\s+(koro|kor|please|dao|ektu)$"), "")
+                .trimEnd('.', '!', '?', '।', ',')
+                .replace(Regex("\\s+(koro|kor|korbe|debe|please|dao|ektu)$"), "")
                 .trim()
                 .ifBlank { null }
         }
 
-        val suffixMatch = Regex("^(.+?)\\s+(open koro|open kor|open|launch koro|launch|chalu koro|chalao|kholo|khule dao|khulun|e jao|ta kholo|খোলো|খুলে দাও|খুলুন|ওপেন করো|চালু করো|চালাও)$")
+        val suffixMatch = Regex("^(.+?)\\s+(open koro|open kor|open korbe|open|launch koro|launch|chalu koro|chalu korbe|chalao|kholo|khule dao|khule debe|khulun|e jao|ta kholo|খোলো|খুলে দাও|খুলে দেবে|খুলুন|ওপেন করো|ওপেন কর|চালু করো|চালাও)$")
             .find(normalized)
         if (suffixMatch != null) {
             return suffixMatch.groupValues[1]
-                .replace(Regex("^(amake|amar|amr|tumi|please)\\s+"), "")
+                .replace(Regex("^(can you|could you|would you|amake|amar|amr|tumi|please|আমার|আমাকে|তুমি)\\s+"), "")
+                .trimEnd('.', '!', '?', '।', ',')
                 .trim()
                 .ifBlank { null }
         }
@@ -120,6 +123,9 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
     }
 
     private fun isQuestionAboutFeature(raw: String, cleaned: String): Boolean {
+        val politeActionRequest = Regex("^(can you|could you|would you|will you)\\s+(open|launch|start|turn|set|call|play|search|dismiss|take)\\b").containsMatchIn(cleaned) ||
+            Regex("(খুলে দেবে|চালু করবে|খুলবে|open korbe|khule debe)").containsMatchIn(cleaned)
+        if (politeActionRequest) return false
         if (raw.contains('?')) return true
         return Regex("\\b(how to|how do|what is|why |keno|kivabe|কিভাবে|কেন)\\b").containsMatchIn(cleaned)
     }
@@ -137,6 +143,94 @@ class SampleAiCommandInterpreter : AiCommandInterpreter {
                 "UNMAPPED_COMMAND",
                 null,
                 "Delegating question to Gemini Chat."
+            )
+        }
+
+        val originalNormalized = original
+            .replace(Regex("^(hey\\s+|ok\\s+|hi\\s+|hello\\s+)?jarvis[,:\\s]*", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .trimEnd('.', '!', '?', '।')
+            .trim()
+
+        // Specific JARVIS 5.0 priority commands: last used app, another browser, search & open in named browser, notes, dismiss alarm
+        val searchInBrowserMatch = Regex("""^(?:search|look up|find)\s+(.+?)\s+(?:and\s+open\s+in|open\s+in|in)\s+(chrome|firefox|brave|edge|opera|samsung internet|browser)$""", RegexOption.IGNORE_CASE)
+            .find(originalNormalized)
+        if (searchInBrowserMatch != null) {
+            val q = searchInBrowserMatch.groupValues[1].trim()
+            val browser = searchInBrowserMatch.groupValues[2].trim()
+            return Triple(
+                "SEARCH_IN_BROWSER",
+                StructuredAction(
+                    actionId = AllowlistedActionId.SEARCH_IN_BROWSER,
+                    category = ActionCategory.UTILITY,
+                    parameters = mapOf("query" to q, "browser" to browser),
+                    summary = "Search \"$q\" and open in $browser"
+                ),
+                "Searching for $q and opening in $browser."
+            )
+        }
+
+        if (Regex("(application i used earlier|app i used earlier|last used app|previous app|last app|আগের অ্যাপ|আগের অ্যাপটা)").containsMatchIn(cleaned)) {
+            return Triple(
+                "OPEN_LAST_APP",
+                StructuredAction(
+                    actionId = AllowlistedActionId.OPEN_LAST_APP,
+                    category = ActionCategory.APP_CONTROL,
+                    summary = "Open previously launched application"
+                ),
+                "Opening the application you used earlier."
+            )
+        }
+
+        if (Regex("(another browser|other browser|switch browser|অন্য ব্রাউজার|दूसरा ब्राउज़र)").containsMatchIn(cleaned)) {
+            return Triple(
+                "OPEN_ANOTHER_BROWSER",
+                StructuredAction(
+                    actionId = AllowlistedActionId.OPEN_ANOTHER_BROWSER,
+                    category = ActionCategory.APP_CONTROL,
+                    summary = "Open an alternate installed browser"
+                ),
+                "Checking installed browsers."
+            )
+        }
+
+        val noteCreateMatch = Regex("""^(?:take a note|create a note|make a note|note down|save note|নোট লেখো|নোট করো)[:,\s]+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(original.replace(Regex("^(hey\\s+|ok\\s+)?jarvis[,:\\s]*", RegexOption.IGNORE_CASE), "").trim())
+        if (noteCreateMatch != null) {
+            val body = noteCreateMatch.groupValues[1].trim()
+            return Triple(
+                "CREATE_NOTE",
+                StructuredAction(
+                    actionId = AllowlistedActionId.CREATE_NOTE,
+                    category = ActionCategory.UTILITY,
+                    parameters = mapOf("content" to body),
+                    summary = "Save voice note"
+                ),
+                "Saved your note."
+            )
+        }
+
+        if (openTarget in setOf("notes", "my notes", "note", "নোটস") || cleaned in setOf("open notes", "show notes", "my notes")) {
+            return Triple(
+                "OPEN_NOTES",
+                StructuredAction(
+                    actionId = AllowlistedActionId.OPEN_NOTES,
+                    category = ActionCategory.UTILITY,
+                    summary = "Open Notes & Tasks"
+                ),
+                "Opening your notes."
+            )
+        }
+
+        if (cleaned.contains("alarm") && (cleaned.contains("dismiss") || cleaned.contains("cancel") || cleaned.contains("stop") || cleaned.contains("বন্ধ"))) {
+            return Triple(
+                "DISMISS_ALARM",
+                StructuredAction(
+                    actionId = AllowlistedActionId.DISMISS_ALARM,
+                    category = ActionCategory.UTILITY,
+                    summary = "Dismiss alarm in Clock"
+                ),
+                "Opening Clock to dismiss alarm."
             )
         }
 

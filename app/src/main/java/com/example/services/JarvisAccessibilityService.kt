@@ -327,6 +327,15 @@ class JarvisAccessibilityService : AccessibilityService() {
             return target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         }
 
+        fun startActivityFromAccessibility(intent: Intent): Boolean {
+            val service = instance ?: return false
+            return runCatching {
+                val safeIntent = Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                service.startActivity(safeIntent)
+                true
+            }.getOrDefault(false)
+        }
+
         private fun findFirstEditable(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
             if (node == null || depth > 25) return null
             if (node.isEditable && !node.isPassword && node.isEnabled) return node

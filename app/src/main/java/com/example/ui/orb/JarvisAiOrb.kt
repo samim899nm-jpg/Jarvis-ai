@@ -45,14 +45,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Modern 3D Holographic Mesh ("জালি জালি ইফেক্ট") AI Orb for JARVIS.
- *
- * Features:
- * - True 3D-projected rotating latitude & longitude wireframe lattice
- * - Depth-shaded back/front hemispheres for authentic volumetric depth
- * - Glowing lattice intersection nodes & geodesic shimmer reactive to live voice audio
- * - Dual tilted orbital energy arcs & subtle glass specular rim
- * - Lightweight Lite-mode density for smooth low-end performance
+ * JARVIS 5.0 3D Holographic Mesh AI Orb.
+ * Deep cosmic obsidian core with Electric Purple, Sapphire Blue & Silver geodesic lattice.
  */
 @Composable
 fun JarvisAiOrb(
@@ -71,6 +65,8 @@ fun JarvisAiOrb(
             AiOrbState.LISTENING -> palette.accentCyan
             AiOrbState.THINKING -> palette.accentSoft
             AiOrbState.SPEAKING -> palette.accent
+            AiOrbState.CALLING -> Color(0xFF7C3AED)
+            AiOrbState.MUTED -> palette.silver.copy(alpha = 0.72f)
             AiOrbState.ERROR -> palette.warning
             AiOrbState.CONNECTING -> palette.accentCyan
         },
@@ -82,7 +78,9 @@ fun JarvisAiOrb(
             AiOrbState.IDLE -> palette.accentCyan
             AiOrbState.LISTENING -> palette.accentSoft
             AiOrbState.THINKING -> palette.accentCyan
-            AiOrbState.SPEAKING -> Color(0xFF6EE7B7)
+            AiOrbState.SPEAKING -> Color(0xFF60A5FA)
+            AiOrbState.CALLING -> Color(0xFF38BDF8)
+            AiOrbState.MUTED -> palette.borderStrong
             AiOrbState.ERROR -> palette.danger
             AiOrbState.CONNECTING -> palette.accent
         },
@@ -92,8 +90,9 @@ fun JarvisAiOrb(
     val highlightColor by animateColorAsState(
         targetValue = when (state) {
             AiOrbState.ERROR -> Color(0xFFFFD6A5)
-            AiOrbState.LISTENING -> Color(0xFFE0F7FF)
-            else -> Color.White
+            AiOrbState.LISTENING -> Color(0xFFE0F2FE)
+            AiOrbState.MUTED -> Color(0xFF94A3B8)
+            else -> palette.silver
         },
         animationSpec = tween(380),
         label = "orbHighlight"
@@ -101,8 +100,8 @@ fun JarvisAiOrb(
 
     val liveAudio by animateFloatAsState(
         targetValue = when (state) {
-            AiOrbState.LISTENING, AiOrbState.SPEAKING -> audioLevel.coerceIn(0f, 1f)
-            AiOrbState.THINKING, AiOrbState.CONNECTING -> 0.28f
+            AiOrbState.LISTENING, AiOrbState.SPEAKING, AiOrbState.CALLING -> audioLevel.coerceIn(0f, 1f)
+            AiOrbState.THINKING, AiOrbState.CONNECTING -> 0.30f
             else -> 0f
         },
         animationSpec = tween(75),
@@ -116,11 +115,12 @@ fun JarvisAiOrb(
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = when (state) {
-                    AiOrbState.THINKING -> 3400
-                    AiOrbState.CONNECTING -> 2800
-                    AiOrbState.SPEAKING -> 4200
-                    AiOrbState.LISTENING -> 5000
-                    else -> 8800
+                    AiOrbState.THINKING -> 3200
+                    AiOrbState.CONNECTING -> 2600
+                    AiOrbState.SPEAKING, AiOrbState.CALLING -> 4000
+                    AiOrbState.LISTENING -> 4800
+                    AiOrbState.MUTED -> 11000
+                    else -> 8400
                 },
                 easing = LinearEasing
             ),
@@ -170,12 +170,12 @@ fun JarvisAiOrb(
             val reactiveScale = 1f + liveAudio * 0.085f + (breath - 0.5f) * 0.025f
             val coreRadius = minDim * (if (isMini) 0.40f else 0.34f) * reactiveScale
 
-            // 1. Soft atmospheric ambient glow halo
+            // 1. Atmospheric purple/blue ambient glow halo
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        primaryColor.copy(alpha = 0.26f + liveAudio * 0.20f),
-                        secondaryColor.copy(alpha = 0.11f),
+                        primaryColor.copy(alpha = 0.28f + liveAudio * 0.22f),
+                        secondaryColor.copy(alpha = 0.14f),
                         Color.Transparent
                     ),
                     center = center,
@@ -185,15 +185,15 @@ fun JarvisAiOrb(
                 radius = minDim * 0.50f
             )
 
-            // 2. Dual tilted 3D holographic orbital rings (drawn behind sphere when mini is false)
+            // 2. Dual tilted 3D holographic orbital rings
             if (!isMini) {
                 drawTiltedOrbitArc(
                     center = center,
-                    rx = coreRadius * 1.24f,
+                    rx = coreRadius * 1.25f,
                     ry = coreRadius * 0.42f,
                     tiltRad = -0.44f,
                     phase = phaseCycle * (if (state == AiOrbState.CONNECTING) 1.8f else 1f),
-                    color = primaryColor.copy(alpha = 0.46f + liveAudio * 0.30f),
+                    color = primaryColor.copy(alpha = 0.50f + liveAudio * 0.30f),
                     strokeWidth = (minDim * 0.009f).coerceAtLeast(1.1f),
                     arcSegments = if (isLiteQuality) 28 else 48,
                     sweepRadians = if (state == AiOrbState.THINKING || state == AiOrbState.CONNECTING) 4.2f else (2.0 * PI).toFloat()
@@ -201,11 +201,11 @@ fun JarvisAiOrb(
                 if (!isLiteQuality) {
                     drawTiltedOrbitArc(
                         center = center,
-                        rx = coreRadius * 1.18f,
+                        rx = coreRadius * 1.19f,
                         ry = coreRadius * 0.34f,
                         tiltRad = 0.58f,
                         phase = -phaseCycle * 1.25f + 1.2f,
-                        color = secondaryColor.copy(alpha = 0.38f + liveAudio * 0.25f),
+                        color = secondaryColor.copy(alpha = 0.42f + liveAudio * 0.25f),
                         strokeWidth = (minDim * 0.007f).coerceAtLeast(1.0f),
                         arcSegments = 44,
                         sweepRadians = if (state == AiOrbState.THINKING || state == AiOrbState.CONNECTING) 3.4f else 5.2f
@@ -213,8 +213,8 @@ fun JarvisAiOrb(
                 }
             }
 
-            // 3. Audio-reactive outer waveform resonance ring
-            if (state == AiOrbState.LISTENING || state == AiOrbState.SPEAKING) {
+            // 3. Audio-reactive outer resonance ring
+            if (state == AiOrbState.LISTENING || state == AiOrbState.SPEAKING || state == AiOrbState.CALLING) {
                 val ringRadius = coreRadius * (1.13f + liveAudio * 0.16f)
                 val segs = if (isLiteQuality || isMini) 24 else 52
                 ringPath.reset()
@@ -229,15 +229,15 @@ fun JarvisAiOrb(
                 }
                 drawPath(
                     path = ringPath,
-                    color = primaryColor.copy(alpha = 0.45f + liveAudio * 0.38f),
+                    color = primaryColor.copy(alpha = 0.48f + liveAudio * 0.38f),
                     style = Stroke(width = (minDim * 0.011f).coerceAtLeast(1.2f))
                 )
-            } else if (state == AiOrbState.ERROR) {
+            } else if (state == AiOrbState.ERROR || state == AiOrbState.MUTED) {
                 drawCircle(
-                    color = primaryColor.copy(alpha = 0.45f + breath * 0.28f),
+                    color = primaryColor.copy(alpha = 0.45f + breath * 0.24f),
                     radius = coreRadius * 1.15f,
                     center = center,
-                    style = Stroke(width = (minDim * 0.013f).coerceAtLeast(1.2f))
+                    style = Stroke(width = (minDim * 0.012f).coerceAtLeast(1.2f))
                 )
             }
 
@@ -253,13 +253,13 @@ fun JarvisAiOrb(
             )
 
             clipPath(sphereClip) {
-                // Deep obsidian holographic interior
+                // Deep cosmic purple-navy interior
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFF0A1D24),
-                            Color(0xFF050B10),
-                            Color(0xFF020407)
+                            Color(0xFF131336),
+                            Color(0xFF070B1E),
+                            Color(0xFF02040B)
                         ),
                         center = Offset(center.x - coreRadius * 0.18f, center.y - coreRadius * 0.20f),
                         radius = coreRadius * 1.15f
@@ -270,7 +270,7 @@ fun JarvisAiOrb(
 
                 val blend = if (isLiteQuality) BlendMode.SrcOver else BlendMode.Plus
 
-                // Subtle internal nebula glow behind the mesh
+                // Nebula glow layers
                 val nebula1 = Offset(
                     x = center.x + cos(phaseCycle) * coreRadius * 0.28f,
                     y = center.y + sin(phaseCycle * 1.1f) * coreRadius * 0.28f
@@ -278,8 +278,8 @@ fun JarvisAiOrb(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            primaryColor.copy(alpha = if (isLiteQuality) 0.42f else 0.56f),
-                            primaryColor.copy(alpha = 0.12f),
+                            primaryColor.copy(alpha = if (isLiteQuality) 0.42f else 0.58f),
+                            primaryColor.copy(alpha = 0.14f),
                             Color.Transparent
                         ),
                         center = nebula1,
@@ -297,8 +297,8 @@ fun JarvisAiOrb(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                secondaryColor.copy(alpha = 0.48f),
-                                secondaryColor.copy(alpha = 0.10f),
+                                secondaryColor.copy(alpha = 0.50f),
+                                secondaryColor.copy(alpha = 0.12f),
                                 Color.Transparent
                             ),
                             center = nebula2,
@@ -310,7 +310,7 @@ fun JarvisAiOrb(
                     )
                 }
 
-                // 3D Wireframe Latitude / Longitude Mesh Parameters
+                // 3D Wireframe Mesh Parameters
                 val latCount = when {
                     isMini -> 4
                     isLiteQuality -> 5
@@ -334,7 +334,7 @@ fun JarvisAiOrb(
                 val lineStrokeFront = (minDim * (if (isMini) 0.020f else 0.0068f)).coerceAtLeast(0.9f)
 
                 val rippleAmp = when (state) {
-                    AiOrbState.LISTENING, AiOrbState.SPEAKING -> 0.055f * liveAudio + 0.012f
+                    AiOrbState.LISTENING, AiOrbState.SPEAKING, AiOrbState.CALLING -> 0.055f * liveAudio + 0.012f
                     AiOrbState.THINKING, AiOrbState.CONNECTING -> 0.026f
                     else -> 0.008f
                 }
@@ -346,10 +346,8 @@ fun JarvisAiOrb(
                     val x0 = r * cosLat * sin(lonRad + rotY)
                     val y0 = r * sin(latRad)
                     val z0 = r * cosLat * cos(lonRad + rotY)
-                    // Tilt around X axis for 3D globe feel
                     val y1 = y0 * cosX - z0 * sinX
                     val z1 = y0 * sinX + z0 * cosX
-                    // Mild perspective factor
                     val pScale = 1f / (1f - (z1 / (coreRadius * 3.4f)))
                     return ProjectedPoint(
                         x = center.x + x0 * pScale,
@@ -358,7 +356,6 @@ fun JarvisAiOrb(
                     )
                 }
 
-                // Draw Latitude Mesh Rings (parallels)
                 for (li in 1..latCount) {
                     val frac = li.toFloat() / (latCount + 1)
                     val latRad = ((frac - 0.5f) * PI).toFloat()
@@ -384,7 +381,6 @@ fun JarvisAiOrb(
                     }
                 }
 
-                // Draw Longitude Mesh Meridians (vertical curved lattice lines)
                 for (mi in 0 until lonCount) {
                     val lonRad = (mi.toFloat() / lonCount) * (2.0 * PI).toFloat()
                     var prev = project3D((-0.5f * PI).toFloat(), lonRad)
@@ -409,7 +405,6 @@ fun JarvisAiOrb(
                     }
                 }
 
-                // Geodesic cross-diagonal filaments for richer "জালি জালি" web depth
                 if (!isLiteQuality && !isMini) {
                     val diagCount = 6
                     for (di in 0 until diagCount) {
@@ -435,7 +430,6 @@ fun JarvisAiOrb(
                     }
                 }
 
-                // Luminous intersection nodes on front hemisphere of the lattice
                 if (!isMini) {
                     val nodeStepLat = if (isLiteQuality) 2 else 1
                     val nodeStepLon = if (isLiteQuality) 2 else 1
@@ -464,7 +458,6 @@ fun JarvisAiOrb(
                     }
                 }
 
-                // Central radiant energy core
                 val coreGlowRadius = coreRadius * (0.36f + liveAudio * 0.24f + breath * 0.08f)
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -481,13 +474,12 @@ fun JarvisAiOrb(
                     blendMode = blend
                 )
 
-                // Top-left specular glass reflection
                 if (!isLiteQuality) {
                     val specCenter = Offset(center.x - coreRadius * 0.34f, center.y - coreRadius * 0.36f)
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.30f),
+                                Color.White.copy(alpha = 0.32f),
                                 Color.Transparent
                             ),
                             center = specCenter,
@@ -499,13 +491,13 @@ fun JarvisAiOrb(
                 }
             }
 
-            // 5. Crisp holographic sphere edge rim
+            // 5. Holographic silver-purple-blue rim
             drawCircle(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        highlightColor.copy(alpha = 0.52f),
-                        primaryColor.copy(alpha = 0.78f),
-                        secondaryColor.copy(alpha = 0.58f)
+                        highlightColor.copy(alpha = 0.58f),
+                        primaryColor.copy(alpha = 0.80f),
+                        secondaryColor.copy(alpha = 0.62f)
                     ),
                     start = Offset(center.x - coreRadius, center.y - coreRadius),
                     end = Offset(center.x + coreRadius, center.y + coreRadius)
@@ -515,10 +507,9 @@ fun JarvisAiOrb(
                 style = Stroke(width = (minDim * 0.011f).coerceAtLeast(1.1f))
             )
 
-            // Subtle orbiting light bead on outer ring (for large/medium orbs)
             if (!isMini && !isLiteQuality) {
                 val beadAngle = phaseCycle * 1.4f
-                val bx = center.x + cos(beadAngle) * coreRadius * 1.24f
+                val bx = center.x + cos(beadAngle) * coreRadius * 1.25f
                 val by = center.y + sin(beadAngle) * coreRadius * 0.42f
                 val tilt = -0.44f
                 val rbx = center.x + (bx - center.x) * cos(tilt) - (by - center.y) * sin(tilt)
