@@ -84,12 +84,27 @@ class SecureCredentialStore(
         summary: String = "Pending verification",
         healthy: Boolean? = null
     ): List<StoredApiCredential> {
+        val detected = AiProviderType.detectFromApiKey(rawKey)
+        return saveSingleProviderKey(
+            rawKey = rawKey,
+            providerType = detected,
+            summary = summary,
+            healthy = healthy
+        )
+    }
+
+    fun saveSingleProviderKey(
+        rawKey: String,
+        providerType: AiProviderType = AiProviderType.detectFromApiKey(rawKey),
+        summary: String = "Pending verification",
+        healthy: Boolean? = null
+    ): List<StoredApiCredential> {
         val cleanKey = rawKey.trim()
         if (cleanKey.isBlank()) return loadCredentials()
         val entry = StoredApiCredential(
-            id = "primary_gemini_key",
-            label = "Google Gemini API Key",
-            providerType = AiProviderType.GEMINI_DIRECT,
+            id = if (providerType == AiProviderType.GEMINI_DIRECT) "primary_gemini_key" else "primary_${providerType.id}_key",
+            label = "${providerType.label} Key",
+            providerType = providerType,
             apiKey = cleanKey,
             customBaseUrl = "",
             enabled = true,
@@ -101,11 +116,20 @@ class SecureCredentialStore(
         return singleList
     }
 
+    fun getPrimaryCredential(): StoredApiCredential? =
+        loadCredentials().firstOrNull { it.enabled && it.apiKey.isNotBlank() }
+
     fun upsertCredential(entry: StoredApiCredential): List<StoredApiCredential> {
         val cleanKey = entry.apiKey.trim()
         if (cleanKey.isBlank()) return loadCredentials()
-        return saveSingleGeminiKey(
+        val resolvedProvider = if (entry.providerType != AiProviderType.GEMINI_DIRECT) {
+            entry.providerType
+        } else {
+            AiProviderType.detectFromApiKey(cleanKey)
+        }
+        return saveSingleProviderKey(
             rawKey = cleanKey,
+            providerType = resolvedProvider,
             summary = entry.lastTestSummary,
             healthy = entry.lastTestHealthy
         )

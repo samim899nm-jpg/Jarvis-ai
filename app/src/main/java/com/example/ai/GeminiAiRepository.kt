@@ -27,29 +27,45 @@ class GeminiAiRepository(
         cacheStore = GeminiModelCacheStore(cacheBackend),
         fetcher = modelsFetcher,
         connectivityProbe = connectivityProbe
-    )
+    ),
+    private val multiProviderClient: MultiProviderAiClient = MultiProviderAiClient(connectivityProbe = connectivityProbe)
 ) {
 
     fun clearModelCache() {
         discoveryEngine.clearCache()
+        multiProviderClient.clearCache()
     }
 
-    fun getCachedChatModels(apiKey: String): List<DiscoveredGeminiModel> =
-        discoveryEngine.getCachedChatModels(apiKey)
+    fun getCachedChatModels(apiKey: String, provider: AiProviderType = AiProviderType.detectFromApiKey(apiKey)): List<DiscoveredGeminiModel> =
+        if (provider == AiProviderType.GEMINI_DIRECT) {
+            discoveryEngine.getCachedChatModels(apiKey)
+        } else {
+            multiProviderClient.getCachedModels(provider, apiKey)
+        }
 
     fun getCachedTtsModels(apiKey: String): List<DiscoveredGeminiModel> =
         discoveryEngine.getCachedTtsModels(apiKey)
 
-    suspend fun refreshModelsForKey(apiKey: String, forceRefresh: Boolean = true): ModelDiscoveryOutcome =
-        discoveryEngine.getOrDiscoverModels(apiKey, forceRefresh = forceRefresh)
+    suspend fun refreshModelsForKey(
+        apiKey: String,
+        forceRefresh: Boolean = true,
+        provider: AiProviderType = AiProviderType.detectFromApiKey(apiKey)
+    ): ModelDiscoveryOutcome =
+        if (provider == AiProviderType.GEMINI_DIRECT) {
+            discoveryEngine.getOrDiscoverModels(apiKey, forceRefresh = forceRefresh)
+        } else {
+            multiProviderClient.discoverModels(provider, apiKey, forceRefresh = forceRefresh)
+        }
 
     suspend fun validateAndConnectKey(
         apiKey: String,
-        timeoutMs: Int = 20_000
+        timeoutMs: Int = 20_000,
+        providerHint: AiProviderType? = null
     ): KeyValidationOutcome {
         val cleanKey = apiKey.trim()
         val masked = DirectGeminiRestClient.maskApiKey(cleanKey)
-        if (!AiProviderType.isLikelyGeminiApiKey(cleanKey)) {
+        val detectedProvider = AiProviderType.detectFromApiKey(cleanKey, providerHint)
+        if (!AiProviderType.isLikelyAnyApiKey(cleanKey)) {
             return KeyValidationOutcome(
                 isValid = false,
                 discoveredChatModels = emptyList(),
@@ -60,9 +76,12 @@ class GeminiAiRepository(
                     isWorking = false,
                     errorCategory = AiErrorCategory.INVALID_KEY,
                     isInvalidKey = true,
-                    detail = "API key appears incomplete. Paste your full Google Gemini API key."
+                    detail = "API key appears incomplete. Paste your full API key."
                 )
             )
+        }
+        if (detectedProvider != AiProviderType.GEMINI_DIRECT) {
+            return multiProviderClient.validateAndConnect(detectedProvider, cleanKey, timeoutMs)
         }
 
         // Force fresh discovery when validating / changing key
@@ -155,20 +174,22 @@ class GeminiAiRepository(
         masterPrompt: String = "",
         extraContext: String = "",
         phoneticBanglaEnabled: Boolean = false,
-        autoVoiceSpeechEnabled: Boolean = false
+        autoVoiceSpeechEnabled: Boolean = false,
+        memoryContext: String = ""
     ): String {
         val langRule = when {
             phoneticBanglaEnabled -> "Respond naturally in Bangla script (বাংলা), even if the user types English or Banglish phonetic text."
             language == AssistantLanguage.BENGALI -> "Respond naturally in Bengali unless code or technical identifiers require English."
             language == AssistantLanguage.HINDI -> "Respond naturally in Hindi unless code or technical identifiers require English."
             language == AssistantLanguage.ENGLISH -> "Respond naturally in clear English."
-            else -> "Match the user's language automatically (Bengali, Hindi, or English)."
+            else -> "Match the user's language automatically (Bengali, Banglish, Hindi, or English) naturally and warmly."
         }
         val modeDirective = PhoneticBanglaTransliterator.buildLanguageDirective(
             phoneticBanglaEnabled = phoneticBanglaEnabled,
             autoVoiceSpeechEnabled = autoVoiceSpeechEnabled
         )
         return buildString {
+            append("You are Jarvis — an exceptionally smart, thoughtful, human-like flagship AI companion and senior problem solver. Speak like a sharp, warm, genuine collaborator rather than a stiff robot or scripted bot. Never use robotic disclaimers or say 'As an AI language model'. Give clear, structured, actionable, insightful answers right away, and naturally ask a helpful follow-up question when it adds value.\n")
             append(personality.systemPromptDirective)
             append("\n")
             append(langRule)
@@ -177,8 +198,10 @@ class GeminiAiRepository(
                 append(modeDirective)
             }
             append("\nActive mode: $subject. ${speedMode.brevityHint}")
-            append("\nUse clean Markdown and fenced code blocks (e.g. ```kotlin, ```html, ```python) for code.")
+            append("\nUse clean Markdown, concise headings or bullet points when helpful, and fenced code blocks (e.g. ```kotlin, ```html, ```python) for code.")
+            append("\nYou handle reasoning, writing, translation, math, planning, brainstorming, research explanations, debugging, coding, summarization, and daily guidance effortlessly.")
             append("\nNever refuse programming, coding, or debugging questions outright; always deliver working code or clear partial steps.")
+            append("\nMemory continuity: You have permanent cross-conversation memory below. Naturally reference remembered facts, preferences, and earlier discussions when relevant so the user feels truly remembered.")
             append(
                 "\nDevice Opening Access: Whenever the user clearly asks to open/launch/go to/show an installed app, website, web search, Maps location, Play Store app/search, YouTube video/search, Gallery/Photos, Files/Downloads, Clock/Timer, Calculator, Calendar, Email, Camera, Contacts, Media controls, or Android Settings page, briefly confirm and append one or more directive tags at the VERY END of your reply:\n" +
                     "[[JARVIS_ACTION:{\"actionType\":\"ACTION\",\"target\":\"VALUE\"}]]\n" +
@@ -188,6 +211,10 @@ class GeminiAiRepository(
             if (masterPrompt.isNotBlank()) {
                 append("\nCustom User Instructions:\n")
                 append(masterPrompt.take(1500))
+            }
+            if (memoryContext.isNotBlank()) {
+                append("\n\n")
+                append(memoryContext.take(2800))
             }
             if (extraContext.isNotBlank()) {
                 append("\nContext:\n")
@@ -204,18 +231,71 @@ class GeminiAiRepository(
         imageBitmap: Bitmap? = null,
         temperature: Float = 0.65f,
         maxTokens: Int = 2200,
-        timeoutMs: Int = DEFAULT_GEMINI_TIMEOUT_MS
+        timeoutMs: Int = DEFAULT_GEMINI_TIMEOUT_MS,
+        providerHint: AiProviderType? = null
     ): Flow<AiStreamEvent> = flow {
         val started = System.currentTimeMillis()
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) {
             emit(
                 AiStreamEvent.Error(
-                    message = "Add your Google Gemini API key in Settings to start chatting.",
+                    message = "Add an AI API key (Gemini, OpenAI, Groq, OpenRouter, Claude, etc.) in Settings to start chatting.",
                     category = AiErrorCategory.INVALID_KEY,
                     isRetryable = false
                 )
             )
+            return@flow
+        }
+
+        val effectiveTokens = if (userPrompt.contains("code", true) || userPrompt.contains("html", true)) {
+            maxOf(maxTokens, 3200)
+        } else {
+            maxTokens
+        }
+
+        val provider = AiProviderType.detectFromApiKey(cleanKey, providerHint)
+        if (provider != AiProviderType.GEMINI_DIRECT) {
+            val mpDiscovery = multiProviderClient.discoverModels(provider, cleanKey, forceRefresh = false)
+            if (mpDiscovery.chatModels.isEmpty()) {
+                val cat = mpDiscovery.errorCategory ?: AiErrorCategory.MODEL_UNAVAILABLE
+                emit(
+                    AiStreamEvent.Error(
+                        message = mpDiscovery.errorMessage ?: "Could not connect to ${provider.shortName} models.",
+                        category = cat,
+                        isRetryable = cat != AiErrorCategory.INVALID_KEY
+                    )
+                )
+                return@flow
+            }
+            val mpAttempt = multiProviderClient.streamWithFastFallback(
+                provider = provider,
+                apiKey = cleanKey,
+                models = mpDiscovery.chatModels,
+                systemInstruction = systemInstruction,
+                history = history,
+                userPrompt = userPrompt,
+                imageBitmap = imageBitmap,
+                temperature = temperature,
+                maxTokens = effectiveTokens,
+                timeoutMs = timeoutMs,
+                onDelta = { chunk -> emit(AiStreamEvent.Delta(chunk)) }
+            )
+            when (mpAttempt) {
+                is DirectRestAttempt.Success -> emit(
+                    AiStreamEvent.Completed(
+                        fullText = mpAttempt.fullText,
+                        latencyMs = System.currentTimeMillis() - started,
+                        modelUsed = mpAttempt.displayModelName
+                    )
+                )
+                is DirectRestAttempt.Failure -> emit(
+                    AiStreamEvent.Error(
+                        message = mpAttempt.message,
+                        category = mpAttempt.category,
+                        isRetryable = mpAttempt.category != AiErrorCategory.INVALID_KEY
+                    )
+                )
+            }
             return@flow
         }
 
@@ -230,12 +310,6 @@ class GeminiAiRepository(
                 )
             )
             return@flow
-        }
-
-        val effectiveTokens = if (userPrompt.contains("code", true) || userPrompt.contains("html", true)) {
-            maxOf(maxTokens, 3200)
-        } else {
-            maxTokens
         }
 
         var emittedAny = false

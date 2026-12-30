@@ -11,10 +11,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -89,6 +93,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.ai.AiErrorCategory
+import com.example.ai.ProactiveGreeting
 import com.example.data.local.ConversationMessageEntity
 import com.example.data.local.ConversationSessionEntity
 import com.example.data.local.JarvisUserPreferences
@@ -100,7 +105,7 @@ import com.example.ui.theme.LocalJarvisPalette
 import com.example.viewmodel.ChatRuntimeState
 import com.example.voice.ChatInputMicState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     prefs: JarvisUserPreferences,
@@ -138,7 +143,10 @@ fun ChatScreen(
     onTogglePinSession: (ConversationSessionEntity) -> Unit,
     onDeleteSession: (Long) -> Unit,
     onOpenKeySetup: () -> Unit,
-    hasConfiguredApiKey: Boolean = true
+    hasConfiguredApiKey: Boolean = true,
+    proactiveGreeting: ProactiveGreeting? = null,
+    rememberedCount: Int = 0,
+    onRefreshGreeting: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val context = LocalContext.current
@@ -213,50 +221,146 @@ fun ChatScreen(
                 .widthIn(max = 760.dp)
                 .imePadding()
         ) {
-            // Top Conversation Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            val activeSession = sessions.firstOrNull { it.id == chatState.activeSessionId }
+            val activePageTitle = activeSession?.title?.ifBlank { chatState.activeTool.title }
+                ?: chatState.activeTool.title
+
+            // Modern Top Header Bar
+            Surface(
+                color = palette.surface.copy(alpha = 0.92f),
+                tonalElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconButton(
-                        onClick = { showSessionsSheet = true },
-                        modifier = Modifier.testTag("chat_sessions_button")
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.History, contentDescription = "Conversations", tint = palette.textPrimary)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showSessionsSheet = true },
+                                modifier = Modifier.testTag("chat_sessions_button")
+                            ) {
+                                Icon(Icons.Rounded.History, contentDescription = "All chat pages", tint = palette.textPrimary)
+                            }
+                            JarvisAiOrb(
+                                state = orbState,
+                                audioLevel = audioLevel,
+                                quality = prefs.animationQuality,
+                                size = 38.dp,
+                                onClick = onStartVoice
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        if (activeSession != null) {
+                                            editingSession = activeSession
+                                            renameText = activeSession.title
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = activePageTitle,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (activeSession != null) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "Rename page",
+                                            tint = palette.textMuted,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    V3StatusPill(
+                                        label = chatState.activeModelLabel,
+                                        color = if (hasConfiguredApiKey && !isKeyRejectedInChat) palette.accent else palette.warning,
+                                        icon = Icons.Rounded.Key,
+                                        onClick = onOpenKeySetup
+                                    )
+                                    if (rememberedCount > 0) {
+                                        Text(
+                                            text = "• $rememberedCount memories",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accentCyan,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        FilledIconButton(
+                            onClick = onNewChat,
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = palette.accent.copy(alpha = 0.16f),
+                                contentColor = palette.accent
+                            ),
+                            modifier = Modifier.size(48.dp).testTag("chat_new_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Create new chat page")
+                        }
                     }
-                    JarvisAiOrb(
-                        state = orbState,
-                        audioLevel = audioLevel,
-                        quality = prefs.animationQuality,
-                        size = 34.dp,
-                        onClick = onStartVoice
-                    )
-                    Column {
-                        Text(
-                            text = chatState.activeTool.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
-                        )
-                        V3StatusPill(
-                            label = chatState.activeModelLabel,
-                            color = if (hasConfiguredApiKey && !isKeyRejectedInChat) palette.accent else palette.warning,
-                            icon = Icons.Rounded.Key,
-                            onClick = onOpenKeySetup
-                        )
+
+                    // Quick Horizontal Multi-Page Tab Strip
+                    if (sessions.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            sessions.take(12).forEach { s ->
+                                val isActive = s.id == chatState.activeSessionId
+                                FilterChip(
+                                    selected = isActive,
+                                    onClick = { onSelectSession(s) },
+                                    label = {
+                                        Text(
+                                            text = if (s.isPinned) "📌 ${s.title}" else s.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 132.dp)
+                                        )
+                                    },
+                                    trailingIcon = if (isActive && sessions.size > 1) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Delete page",
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { pendingDeleteSession = s }
+                                            )
+                                        }
+                                    } else null,
+                                    modifier = Modifier.testTag("chat_page_chip_${s.id}")
+                                )
+                            }
+                        }
                     }
-                }
-                IconButton(
-                    onClick = onNewChat,
-                    modifier = Modifier.testTag("chat_new_button")
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New chat", tint = palette.accent)
                 }
             }
 
@@ -354,32 +458,68 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (messages.isEmpty() && !chatState.isStreaming) {
-                    item {
+                    item(key = "proactive_greeting_card") {
+                        val greeting = proactiveGreeting
                         V3SurfaceCard(
-                            modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
-                            elevated = true
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 14.dp)
+                                .testTag("chat_proactive_greeting_card"),
+                            elevated = true,
+                            accentBorder = true
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 JarvisAiOrb(
                                     state = orbState,
                                     audioLevel = audioLevel,
                                     quality = prefs.animationQuality,
-                                    size = 96.dp
+                                    size = 128.dp,
+                                    onClick = onRefreshGreeting
                                 )
-                                Spacer(Modifier.height(10.dp))
                                 Text(
-                                    text = "Start a conversation",
-                                    style = MaterialTheme.typography.titleLarge,
+                                    text = greeting?.title ?: "Hey there",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.textPrimary
                                 )
                                 Text(
-                                    text = "Ask questions, speak with the inline mic, attach photos or files, or write code.",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    text = greeting?.question ?: "How's your day going? What should we talk about or build together?",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = palette.textPrimary.copy(alpha = 0.92f)
+                                )
+                                Text(
+                                    text = greeting?.subtitle ?: "Everything we discuss stays remembered across all your chat pages.",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = palette.textSecondary
                                 )
+                                val chips = greeting?.suggestions.orEmpty().ifEmpty {
+                                    listOf("Help me plan my day", "Brainstorm an idea", "Write or debug code")
+                                }
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    chips.forEachIndexed { idx, promptText ->
+                                        OutlinedButton(
+                                            onClick = { onSend(promptText, null, "", "") },
+                                            shape = RoundedCornerShape(20.dp),
+                                            modifier = Modifier.testTag("greeting_chip_$idx")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(promptText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

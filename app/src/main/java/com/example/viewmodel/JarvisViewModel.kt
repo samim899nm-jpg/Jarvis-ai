@@ -13,6 +13,8 @@ import com.example.ai.AiCommandInterpreter
 import com.example.ai.AutomationStepSpec
 import com.example.ai.GeminiAiRepository
 import com.example.ai.JarvisAiDirectiveParser
+import com.example.ai.MemoryAndGreetingEngine
+import com.example.ai.ProactiveGreeting
 import com.example.ai.SampleAiCommandInterpreter
 import com.example.ai.SpeechCleaner
 import com.example.ai.SpeedMode
@@ -23,6 +25,7 @@ import com.example.controllers.JarvisBackgroundCoordinator
 import com.example.data.local.ActionLogEntity
 import com.example.data.local.ActionLogRepository
 import com.example.data.local.JarvisDatabase
+import com.example.data.local.JarvisMemoryEntity
 import com.example.data.local.JarvisUserPreferences
 import com.example.data.local.ReminderEntity
 import com.example.data.local.UserPreferencesRepository
@@ -141,6 +144,8 @@ class JarvisViewModel(
     val chatMicState: StateFlow<ChatInputMicState> = chatInputVoiceHelper.state
     val automationRunning: StateFlow<Boolean> = backgroundCoordinator.automationRunning
 
+    private val _greetingSeed = MutableStateFlow((System.currentTimeMillis() / 1000L).toInt())
+
     val chatController = ChatSessionController(
         dao = db.conversationDao(),
         aiRepo = aiRepo,
@@ -162,7 +167,36 @@ class JarvisViewModel(
             )
         },
         initialSessionId = savedStateHandle.get<Long>(KEY_ACTIVE_SESSION_ID),
-        onExecuteAiDirectives = { directives -> executeAiDirectives(directives) }
+        onExecuteAiDirectives = { directives -> executeAiDirectives(directives) },
+        memoryDao = db.memoryDao(),
+        onNewEmptySessionCreated = { _greetingSeed.value = _greetingSeed.value + 1 }
+    )
+
+    val memories: StateFlow<List<JarvisMemoryEntity>> = db.memoryDao().observeMemories()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val proactiveGreeting: StateFlow<ProactiveGreeting> = combine(
+        userPrefs,
+        chatController.sessions,
+        memories,
+        _greetingSeed
+    ) { prefs, sessions, mems, seed ->
+        MemoryAndGreetingEngine.generateProactiveGreeting(
+            userName = prefs.userName,
+            language = prefs.language,
+            recentSessions = sessions,
+            memories = mems,
+            seed = seed
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        MemoryAndGreetingEngine.generateProactiveGreeting(
+            userName = "",
+            language = AssistantLanguage.AUTO,
+            recentSessions = emptyList(),
+            memories = emptyList()
+        )
     )
 
     val chatDraft: StateFlow<String> = savedStateHandle.getStateFlow(KEY_CHAT_DRAFT, "")
@@ -235,13 +269,48 @@ class JarvisViewModel(
     }
 
     fun setAppInForeground(inForeground: Boolean) {
+        val wasBg = !appInForeground
         appInForeground = inForeground
         if (inForeground) {
+            if (wasBg) _greetingSeed.value = _greetingSeed.value + 1
             refreshSystemSnapshot()
             if (pendingFloatingOverlayAfterPermission && Settings.canDrawOverlays(appContext)) {
                 pendingFloatingOverlayAfterPermission = false
                 JarvisFloatingOverlayService.startOverlay(appContext)
             }
+        }
+    }
+
+    fun refreshProactiveGreeting() {
+        _greetingSeed.value = _greetingSeed.value + 1
+    }
+
+    fun addMemory(content: String, category: String = "fact") {
+        val clean = content.trim()
+        if (clean.length < 3) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.memoryDao().getMemoriesSnapshot(100)
+            if (!MemoryAndGreetingEngine.isDuplicateMemory(existing, clean)) {
+                db.memoryDao().insert(
+                    JarvisMemoryEntity(
+                        category = category,
+                        content = clean,
+                        sourceSessionId = chatController.state.value.activeSessionId
+                    )
+                )
+            }
+        }
+    }
+
+    fun deleteMemory(memoryId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.memoryDao().deleteById(memoryId)
+        }
+    }
+
+    fun clearMemories() {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.memoryDao().clearAll()
         }
     }
 

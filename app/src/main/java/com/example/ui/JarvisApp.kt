@@ -139,6 +139,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     val automationRunning by viewModel.automationRunning.collectAsStateWithLifecycle()
     val needsAccessibilityBanner by viewModel.needsAccessibilitySetupBanner.collectAsStateWithLifecycle()
     val fgVoiceServiceState by viewModel.fgVoiceServiceState.collectAsStateWithLifecycle()
+    val memories by viewModel.memories.collectAsStateWithLifecycle()
+    val proactiveGreeting by viewModel.proactiveGreeting.collectAsStateWithLifecycle()
 
     val hasConfiguredApiKey = modelState.hasKey
 
@@ -377,7 +379,10 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onTogglePinSession = { s -> viewModel.chatController.togglePinSession(s) },
                                 onDeleteSession = { id -> viewModel.chatController.deleteSession(id) },
                                 onOpenKeySetup = { navController.navigate(ROUTE_MODELS) },
-                                hasConfiguredApiKey = hasConfiguredApiKey
+                                hasConfiguredApiKey = hasConfiguredApiKey,
+                                proactiveGreeting = proactiveGreeting,
+                                rememberedCount = memories.size,
+                                onRefreshGreeting = { viewModel.refreshProactiveGreeting() }
                             )
                         }
 
@@ -493,7 +498,11 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                     viewModel.setActionConfirmationRules(msgs, calls, purchases, del, perms, share)
                                 },
                                 onOpenPermissions = { navController.navigate(ROUTE_PERMISSIONS) },
-                                onOpenCapabilities = { navController.navigate(ROUTE_CAPABILITIES) }
+                                onOpenCapabilities = { navController.navigate(ROUTE_CAPABILITIES) },
+                                memories = memories,
+                                onAddMemory = { viewModel.addMemory(it) },
+                                onDeleteMemory = { viewModel.deleteMemory(it) },
+                                onClearMemories = { viewModel.clearMemories() }
                             )
                         }
 

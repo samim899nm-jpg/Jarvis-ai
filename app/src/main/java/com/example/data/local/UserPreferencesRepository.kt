@@ -216,6 +216,8 @@ class UserPreferencesRepository(private val context: Context) {
 
     fun getPrimaryGeminiKey(): String? = credentialStore.getPrimaryGeminiKey()
 
+    fun getPrimaryCredential(): StoredApiCredential? = credentialStore.getPrimaryCredential()
+
     fun getEncryptedCredentials(): List<StoredApiCredential> = credentialStore.loadCredentials()
 
     fun saveSingleGeminiKey(
@@ -223,6 +225,13 @@ class UserPreferencesRepository(private val context: Context) {
         summary: String = "Pending verification",
         healthy: Boolean? = null
     ): List<StoredApiCredential> = credentialStore.saveSingleGeminiKey(rawKey, summary, healthy)
+
+    fun saveSingleProviderKey(
+        rawKey: String,
+        providerType: com.example.ai.AiProviderType,
+        summary: String = "Pending verification",
+        healthy: Boolean? = null
+    ): List<StoredApiCredential> = credentialStore.saveSingleProviderKey(rawKey, providerType, summary, healthy)
 
     fun saveAllEncryptedCredentials(list: List<StoredApiCredential>) =
         credentialStore.saveCredentials(list)

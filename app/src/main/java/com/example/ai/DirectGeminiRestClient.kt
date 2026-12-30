@@ -6,9 +6,13 @@ import android.util.Log
 import com.example.security.SecureCredentialStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,12 +78,84 @@ fun interface GeminiUnaryExecutor {
 private const val REST_TAG = "DirectGeminiRest"
 private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 const val DEFAULT_GEMINI_TIMEOUT_MS = 60_000
+const val FIRST_TOKEN_THINKING_TIMEOUT_MS = 10_000L
+
+/**
+ * Cancels a slow-thinking model if no visible answer delta arrives before [firstTokenTimeoutMs],
+ * allowing immediate failover to the next fastest model. Once streaming begins, the model gets
+ * up to [totalTimeoutMs] to complete the response.
+ *
+ * Deltas are buffered through a [Channel] and forwarded on the caller's coroutine so Kotlin Flow's
+ * context-preservation invariant is never violated.
+ */
+suspend fun runWithFirstTokenWatchdog(
+    firstTokenTimeoutMs: Long,
+    totalTimeoutMs: Long,
+    onDeltaForward: suspend (String) -> Unit,
+    block: suspend (emitDelta: suspend (String) -> Unit) -> SingleModelCallResult
+): SingleModelCallResult = coroutineScope {
+    var timedOutWaitingForFirstToken = false
+    var emittedAny = false
+    val deltaChannel = Channel<String>(Channel.UNLIMITED)
+    val work = async {
+        try {
+            block { chunk ->
+                if (chunk.isNotEmpty()) {
+                    emittedAny = true
+                    deltaChannel.trySend(chunk)
+                }
+            }
+        } finally {
+            deltaChannel.close()
+        }
+    }
+    val watchdog = launch {
+        delay(firstTokenTimeoutMs.coerceAtLeast(50L))
+        if (!emittedAny && work.isActive) {
+            timedOutWaitingForFirstToken = true
+            work.cancel()
+            deltaChannel.close()
+        }
+    }
+    try {
+        withTimeout(totalTimeoutMs.coerceAtLeast(firstTokenTimeoutMs + 1_000L)) {
+            for (chunk in deltaChannel) {
+                onDeltaForward(chunk)
+            }
+            work.await()
+        }
+    } catch (ce: CancellationException) {
+        if (timedOutWaitingForFirstToken && !emittedAny) {
+            SingleModelCallResult.Err(
+                httpCode = 0,
+                category = AiErrorCategory.TIMEOUT,
+                message = "Model took too long thinking (${firstTokenTimeoutMs / 1000}s) — switching to a faster model.",
+                canFallbackToNextModel = true
+            )
+        } else if (ce is TimeoutCancellationException) {
+            work.cancel()
+            deltaChannel.close()
+            SingleModelCallResult.Err(
+                httpCode = 0,
+                category = AiErrorCategory.TIMEOUT,
+                message = "Request timed out after ${totalTimeoutMs / 1000} seconds.",
+                canFallbackToNextModel = !emittedAny
+            )
+        } else {
+            throw ce
+        }
+    } finally {
+        watchdog.cancel()
+        deltaChannel.close()
+    }
+}
 
 class DirectGeminiRestClient(
     private val streamExecutor: GeminiStreamExecutor? = null,
     private val unaryExecutor: GeminiUnaryExecutor? = null,
     private val connectivityProbe: ConnectivityProbe = AlwaysOnlineProbe,
-    private val delayFn: suspend (Long) -> Unit = { delay(it) }
+    private val delayFn: suspend (Long) -> Unit = { delay(it) },
+    private val firstTokenTimeoutMs: Long = FIRST_TOKEN_THINKING_TIMEOUT_MS
 ) {
     private val resolvedStreamExecutor: GeminiStreamExecutor =
         streamExecutor ?: HttpGeminiStreamExecutor(connectivityProbe)
@@ -164,25 +240,24 @@ class DirectGeminiRestClient(
                 }
             ) {
                 emittedAny = false
-                try {
-                    withTimeout(timeoutMs.toLong().coerceAtLeast(10_000L)) {
-                        resolvedStreamExecutor.executeStream(
-                            apiKey = cleanKey,
-                            modelSlug = model.slug,
-                            payloadJson = payloadJson,
-                            timeoutMs = timeoutMs,
-                            onDelta = { delta ->
-                                emittedAny = true
-                                onDelta(delta)
-                            }
-                        )
+                runWithFirstTokenWatchdog(
+                    firstTokenTimeoutMs = minOf(firstTokenTimeoutMs, timeoutMs.toLong()),
+                    totalTimeoutMs = timeoutMs.toLong().coerceAtLeast(10_000L),
+                    onDeltaForward = { chunk ->
+                        emittedAny = true
+                        onDelta(chunk)
                     }
-                } catch (_: TimeoutCancellationException) {
-                    SingleModelCallResult.Err(
-                        httpCode = 0,
-                        category = AiErrorCategory.TIMEOUT,
-                        message = "Request timed out after ${timeoutMs / 1000} seconds. Check your connection and retry.",
-                        canFallbackToNextModel = !emittedAny
+                ) { emitDelta ->
+                    resolvedStreamExecutor.executeStream(
+                        apiKey = cleanKey,
+                        modelSlug = model.slug,
+                        payloadJson = payloadJson,
+                        timeoutMs = timeoutMs,
+                        onDelta = { delta ->
+                            if (delta.isNotEmpty()) {
+                                emitDelta(delta)
+                            }
+                        }
                     )
                 }
             }

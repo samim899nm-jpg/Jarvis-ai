@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "action_logs")
@@ -50,6 +52,16 @@ data class ConversationMessageEntity(
     val hasImageAttachment: Boolean = false,
     val attachmentLabel: String = "",
     val isError: Boolean = false
+)
+
+@Entity(tableName = "assistant_memories")
+data class JarvisMemoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val category: String = "fact", // "profile" | "preference" | "project" | "goal" | "fact"
+    val content: String,
+    val sourceSessionId: Long = 0L,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "coding_projects")
@@ -114,6 +126,9 @@ interface ConversationDao {
     @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC LIMIT 1")
     suspend fun getMostRecentSession(): ConversationSessionEntity?
 
+    @Query("SELECT * FROM conversation_sessions ORDER BY updatedAt DESC LIMIT :limit")
+    suspend fun getRecentSessionsSnapshot(limit: Int = 10): List<ConversationSessionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSession(session: ConversationSessionEntity)
 
@@ -146,6 +161,9 @@ interface ConversationDao {
     @Query("SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC, id ASC")
     suspend fun getMessagesSnapshot(sessionId: Long): List<ConversationMessageEntity>
 
+    @Query("SELECT * FROM conversation_messages WHERE isError = 0 ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    suspend fun getRecentMessagesAcrossAllSessions(limit: Int = 80): List<ConversationMessageEntity>
+
     @Query("SELECT * FROM conversation_messages WHERE content LIKE '%' || :query || '%' ORDER BY timestamp DESC LIMIT 50")
     fun searchMessages(query: String): Flow<List<ConversationMessageEntity>>
 
@@ -169,6 +187,27 @@ interface ConversationDao {
 
     @Query("DELETE FROM conversation_sessions")
     suspend fun clearAllSessions()
+}
+
+@Dao
+interface MemoryDao {
+    @Query("SELECT * FROM assistant_memories ORDER BY updatedAtMs DESC, id DESC")
+    fun observeMemories(): Flow<List<JarvisMemoryEntity>>
+
+    @Query("SELECT * FROM assistant_memories ORDER BY updatedAtMs DESC, id DESC LIMIT :limit")
+    suspend fun getMemoriesSnapshot(limit: Int = 120): List<JarvisMemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(memory: JarvisMemoryEntity): Long
+
+    @Query("UPDATE assistant_memories SET content = :content, category = :category, updatedAtMs = :updatedAtMs WHERE id = :id")
+    suspend fun updateMemory(id: Long, content: String, category: String, updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM assistant_memories WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM assistant_memories")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -242,17 +281,19 @@ interface ReminderDao {
         ActionLogEntity::class,
         ConversationSessionEntity::class,
         ConversationMessageEntity::class,
+        JarvisMemoryEntity::class,
         CodingProjectEntity::class,
         ProjectFileEntity::class,
         UsageSessionEntity::class,
         ReminderEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class JarvisDatabase : RoomDatabase() {
     abstract fun actionLogDao(): ActionLogDao
     abstract fun conversationDao(): ConversationDao
+    abstract fun memoryDao(): MemoryDao
     abstract fun codingProjectDao(): CodingProjectDao
     abstract fun usageSessionDao(): UsageSessionDao
     abstract fun reminderDao(): ReminderDao
@@ -261,6 +302,23 @@ abstract class JarvisDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: JarvisDatabase? = null
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `assistant_memories` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `sourceSessionId` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -268,6 +326,7 @@ abstract class JarvisDatabase : RoomDatabase() {
                     JarvisDatabase::class.java,
                     "jarvis_control.db"
                 )
+                    .addMigrations(MIGRATION_5_6)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

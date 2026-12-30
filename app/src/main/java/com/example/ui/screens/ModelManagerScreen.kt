@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.ai.SpeedMode
 import com.example.data.local.JarvisUserPreferences
+import com.example.ui.components.ApiKeyPortalLinksSection
 import com.example.ui.components.V3SectionHeader
 import com.example.ui.components.V3StatusPill
 import com.example.ui.components.V3SurfaceCard
@@ -52,6 +55,7 @@ import com.example.ui.theme.LocalJarvisPalette
 import com.example.viewmodel.KeyConnectionStatus
 import com.example.viewmodel.ModelManagerUiState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModelManagerScreen(
     prefs: JarvisUserPreferences,
@@ -99,8 +103,8 @@ fun ModelManagerScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
                     }
                     Column {
-                        Text("Gemini API Key Setup", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-                        Text("Enter only your Google Gemini API key — newest free models connect automatically", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        Text("API Keys & Fast Models", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                        Text("Supports Gemini, OpenAI, Groq, OpenRouter, Claude & more — auto top-3 fast failover", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                     }
                 }
             }
@@ -114,14 +118,14 @@ fun ModelManagerScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.Key, contentDescription = null, tint = palette.accent)
-                            Text("Google Gemini Connection", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                            Text("${modelState.activeProviderType.shortName} Connection", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                         }
                         V3StatusPill(label = statusLabel, color = statusColor)
                     }
 
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Your API key is encrypted with Android Keystore AES-256-GCM and never shown in full or written to logs.",
+                        text = "Paste any supported API key. Jarvis encrypts it with Android Keystore AES-256-GCM, grabs the top 3 fast models, and automatically switches if a model thinks too long.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary
                     )
@@ -131,10 +135,27 @@ fun ModelManagerScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Rounded.Shield, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                             Text(
-                                text = "Saved key: ${modelState.maskedKey}",
+                                text = "${modelState.activeProviderType.shortName} • ${modelState.maskedKey}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textPrimary
                             )
+                        }
+                    }
+
+                    if (modelState.topThreeModels.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Active Top-3 Fast Pool:", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                        Spacer(Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            modelState.topThreeModels.forEachIndexed { idx, m ->
+                                V3StatusPill(
+                                    label = "${idx + 1}. ${m.displayName}",
+                                    color = if (m.displayName == modelState.activeModelDisplayName) palette.accent else palette.accentCyan
+                                )
+                            }
                         }
                     }
 
@@ -142,8 +163,8 @@ fun ModelManagerScreen(
                     OutlinedTextField(
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
-                        label = { Text(if (modelState.hasKey) "Replace Gemini API Key" else "Paste Gemini API Key") },
-                        placeholder = { Text("AQ.... or AIza...") },
+                        label = { Text(if (modelState.hasKey) "Replace API Key (Any Provider)" else "Paste AI API Key") },
+                        placeholder = { Text("AIza... / sk-... / gsk_... / sk-or-... / sk-ant-...") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth().testTag("quick_gemini_key_input"),
@@ -214,6 +235,12 @@ fun ModelManagerScreen(
                             Text("Remove Key", color = palette.danger)
                         }
                     }
+                }
+            }
+
+            item(key = "api_portal_links_card") {
+                V3SurfaceCard {
+                    ApiKeyPortalLinksSection()
                 }
             }
 

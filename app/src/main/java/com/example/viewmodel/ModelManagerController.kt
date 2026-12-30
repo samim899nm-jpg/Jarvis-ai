@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import com.example.ai.AiErrorCategory
+import com.example.ai.AiProviderType
 import com.example.ai.DirectGeminiRestClient
 import com.example.ai.DiscoveredGeminiModel
 import com.example.ai.GeminiAiRepository
@@ -31,14 +32,18 @@ data class ModelManagerUiState(
     val isValidating: Boolean = false,
     val connectionStatus: KeyConnectionStatus = KeyConnectionStatus.NO_KEY,
     val errorCategory: AiErrorCategory? = null,
-    val statusMessage: String = "Enter your Google Gemini API key to connect automatically.",
+    val statusMessage: String = "Enter any AI API key (Gemini, OpenAI, Groq, OpenRouter, Claude, etc.) to connect.",
+    val activeProviderType: AiProviderType = AiProviderType.GEMINI_DIRECT,
     val activeModelDisplayName: String = "",
     val discoveredChatModels: List<DiscoveredGeminiModel> = emptyList(),
     val discoveredTtsModels: List<DiscoveredGeminiModel> = emptyList(),
     val healthOk: Boolean? = null,
-    val healthSummary: String = "Add your Google Gemini API key to connect.",
+    val healthSummary: String = "Add your API key to connect.",
     val lastKeyRejectedInChat: Boolean = false
-)
+) {
+    val topThreeModels: List<DiscoveredGeminiModel>
+        get() = discoveredChatModels.take(3)
+}
 
 class ModelManagerController(
     private val prefsRepo: UserPreferencesRepository,
@@ -61,7 +66,12 @@ class ModelManagerController(
                 return@launch
             }
             val masked = DirectGeminiRestClient.maskApiKey(primary.apiKey)
-            val cachedChat = withContext(Dispatchers.IO) { aiRepo.getCachedChatModels(primary.apiKey) }
+            val provider = if (primary.providerType != AiProviderType.GEMINI_DIRECT) {
+                primary.providerType
+            } else {
+                AiProviderType.detectFromApiKey(primary.apiKey)
+            }
+            val cachedChat = withContext(Dispatchers.IO) { aiRepo.getCachedChatModels(primary.apiKey, provider) }
             val cachedTts = withContext(Dispatchers.IO) { aiRepo.getCachedTtsModels(primary.apiKey) }
             val savedModelName = currentPrefs().activeDiscoveredModelName
                 .ifBlank { cachedChat.firstOrNull()?.displayName.orEmpty() }
@@ -79,6 +89,7 @@ class ModelManagerController(
                 statusMessage = primary.lastTestSummary.ifBlank {
                     if (cachedChat.isNotEmpty()) "Connected (${cachedChat.first().displayName})" else "Tap Retry to verify connection."
                 },
+                activeProviderType = provider,
                 activeModelDisplayName = savedModelName,
                 discoveredChatModels = cachedChat,
                 discoveredTtsModels = cachedTts,
@@ -88,7 +99,7 @@ class ModelManagerController(
 
             // Ensure catalog is populated/refreshed in background if cache is empty or expired (>24h)
             if (cachedChat.isEmpty()) {
-                refreshDiscoveryQuietly(primary.apiKey)
+                refreshDiscoveryQuietly(primary.apiKey, provider)
             }
         }
     }
@@ -106,19 +117,20 @@ class ModelManagerController(
         saveAndValidateGeminiKey(apiKey)
     }
 
-    fun saveAndValidateGeminiKey(rawKey: String) {
+    fun saveAndValidateGeminiKey(rawKey: String, providerHint: AiProviderType? = null) {
         val cleanKey = rawKey.trim()
         if (cleanKey.isBlank()) {
             _state.value = _state.value.copy(
                 connectionStatus = if (_state.value.hasKey) _state.value.connectionStatus else KeyConnectionStatus.NO_KEY,
                 errorCategory = AiErrorCategory.INVALID_KEY,
-                statusMessage = "Paste a non-empty Google Gemini API key.",
+                statusMessage = "Paste a non-empty AI API key.",
                 healthOk = false,
                 healthSummary = "API key cannot be empty."
             )
             return
         }
 
+        val detectedProvider = AiProviderType.detectFromApiKey(cleanKey, providerHint)
         val hadSavedKey = _state.value.hasKey
         val previousKey = getActiveGeminiKey()
         if (previousKey != null && previousKey != cleanKey) {
@@ -133,9 +145,10 @@ class ModelManagerController(
             val masked = DirectGeminiRestClient.maskApiKey(cleanKey)
             val preSaved = if (hadSavedKey) {
                 val saved = withContext(Dispatchers.IO) {
-                    prefsRepo.saveSingleGeminiKey(
+                    prefsRepo.saveSingleProviderKey(
                         rawKey = cleanKey,
-                        summary = "Connecting & discovering newest model...",
+                        providerType = detectedProvider,
+                        summary = "Connecting to ${detectedProvider.shortName} & finding top 3 fast models...",
                         healthy = null
                     )
                 }
@@ -152,14 +165,15 @@ class ModelManagerController(
                 isValidating = true,
                 connectionStatus = KeyConnectionStatus.CONNECTING,
                 errorCategory = null,
-                statusMessage = "Validating key & selecting newest free Gemini model...",
+                activeProviderType = detectedProvider,
+                statusMessage = "Validating ${detectedProvider.shortName} key & selecting top 3 fast models...",
                 healthOk = null,
                 healthSummary = "Connecting..."
             )
 
             try {
                 val outcome = withContext(Dispatchers.IO) {
-                    aiRepo.validateAndConnectKey(cleanKey)
+                    aiRepo.validateAndConnectKey(cleanKey, providerHint = detectedProvider)
                 }
                 val topModelName = outcome.activeModel?.displayName
                     ?: outcome.discoveredChatModels.firstOrNull()?.displayName
@@ -168,8 +182,9 @@ class ModelManagerController(
                 val shouldPersistKey = outcome.isValid || hadSavedKey
                 val updatedCreds = if (shouldPersistKey) {
                     val savedCreds = withContext(Dispatchers.IO) {
-                        prefsRepo.saveSingleGeminiKey(
+                        prefsRepo.saveSingleProviderKey(
                             rawKey = cleanKey,
+                            providerType = detectedProvider,
                             summary = summary,
                             healthy = outcome.isValid
                         )
@@ -192,6 +207,7 @@ class ModelManagerController(
                     connectionStatus = if (outcome.isValid) KeyConnectionStatus.CONNECTED else KeyConnectionStatus.ERROR,
                     errorCategory = outcome.testResult.errorCategory,
                     statusMessage = summary,
+                    activeProviderType = detectedProvider,
                     activeModelDisplayName = topModelName,
                     discoveredChatModels = outcome.discoveredChatModels,
                     discoveredTtsModels = outcome.discoveredTtsModels,
@@ -279,16 +295,17 @@ class ModelManagerController(
         }
     }
 
-    private fun refreshDiscoveryQuietly(apiKey: String) {
+    private fun refreshDiscoveryQuietly(apiKey: String, provider: AiProviderType = AiProviderType.detectFromApiKey(apiKey)) {
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                aiRepo.refreshModelsForKey(apiKey, forceRefresh = false)
+                aiRepo.refreshModelsForKey(apiKey, forceRefresh = false, provider = provider)
             }
             if (outcome.chatModels.isNotEmpty()) {
                 val top = outcome.chatModels.first().displayName
                 prefsRepo.setActiveDiscoveredModelName(top)
                 _state.value = _state.value.copy(
                     connectionStatus = KeyConnectionStatus.CONNECTED,
+                    activeProviderType = provider,
                     activeModelDisplayName = top,
                     discoveredChatModels = outcome.chatModels,
                     discoveredTtsModels = outcome.ttsModels,

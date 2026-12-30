@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AiOrbState
 import com.example.model.AnimationQuality
+import com.example.ui.components.ApiKeyPortalLinksSection
 import com.example.ui.components.V3SurfaceCard
 import com.example.ui.orb.JarvisAiOrb
 import com.example.ui.theme.LocalJarvisPalette
@@ -89,7 +90,7 @@ fun ApiKeyOnboardingScreen(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Enter your Google Gemini API key once. Jarvis verifies it, selects the newest compatible model automatically, and opens straight to Chat.",
+                text = "Paste any AI API key (Gemini, OpenAI, Groq, OpenRouter, Claude, DeepSeek, etc.). Jarvis auto-detects it, picks the fastest top 3 models, and switches automatically if a model thinks too long.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center
@@ -102,7 +103,7 @@ fun ApiKeyOnboardingScreen(
                 ) {
                     Icon(Icons.Rounded.Key, contentDescription = null, tint = palette.accent)
                     Text(
-                        text = "Gemini API Key",
+                        text = "AI Provider API Key",
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.textPrimary
                     )
@@ -112,8 +113,8 @@ fun ApiKeyOnboardingScreen(
                 OutlinedTextField(
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
-                    label = { Text("Paste Gemini API key") },
-                    placeholder = { Text("AIza... or AQ....") },
+                    label = { Text("Paste any AI API key") },
+                    placeholder = { Text("AIza... / sk-... / gsk_... / sk-or-... / sk-ant-...") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier
@@ -203,6 +204,10 @@ fun ApiKeyOnboardingScreen(
                         Text("Retry Connection")
                     }
                 }
+            }
+
+            V3SurfaceCard {
+                ApiKeyPortalLinksSection()
             }
         }
     }

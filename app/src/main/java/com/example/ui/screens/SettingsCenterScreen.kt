@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
@@ -66,6 +67,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.data.local.JarvisMemoryEntity
 import com.example.data.local.JarvisUserPreferences
 import com.example.data.local.ReminderEntity
 import com.example.model.AccentPreset
@@ -75,6 +77,7 @@ import com.example.model.AssistantPersonality
 import com.example.model.ThemeMode
 import com.example.services.JarvisTaskNotifier
 import com.example.services.VoiceForegroundServiceState
+import com.example.ui.components.ApiKeyPortalLinksSection
 import com.example.ui.components.V3SectionHeader
 import com.example.ui.components.V3StatusPill
 import com.example.ui.components.V3SurfaceCard
@@ -135,7 +138,11 @@ fun SettingsCenterScreen(
         personalShare: Boolean?
     ) -> Unit = { _, _, _, _, _, _ -> },
     onOpenPermissions: () -> Unit = {},
-    onOpenCapabilities: () -> Unit = {}
+    onOpenCapabilities: () -> Unit = {},
+    memories: List<JarvisMemoryEntity> = emptyList(),
+    onAddMemory: (String) -> Unit = {},
+    onDeleteMemory: (Long) -> Unit = {},
+    onClearMemories: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     val context = LocalContext.current
@@ -143,6 +150,7 @@ fun SettingsCenterScreen(
     var nameInput by remember(prefs.userName) { mutableStateOf(prefs.userName) }
     var extTtsInput by remember(prefs.externalTtsUrl) { mutableStateOf(prefs.externalTtsUrl) }
     var geminiKeyInput by remember { mutableStateOf("") }
+    var memoryInput by remember { mutableStateOf("") }
     var reminderTitle by remember { mutableStateOf("") }
     var reminderDelayMin by remember { mutableIntStateOf(5) }
     var showDiagnostics by remember { mutableStateOf(false) }
@@ -214,7 +222,7 @@ fun SettingsCenterScreen(
 
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Paste your Google Gemini API key. Jarvis validates it, picks the newest free Gemini model automatically, and encrypts it with Android Keystore.",
+                            text = "Paste any AI API key (Gemini, OpenAI, Groq, OpenRouter, Claude, DeepSeek, etc.). Jarvis auto-detects the provider and switches past slow-thinking models using your top 3.",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary
                         )
@@ -224,7 +232,7 @@ fun SettingsCenterScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Rounded.Shield, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = "Encrypted key: ${modelState.maskedKey}",
+                                    text = "${modelState.activeProviderType.shortName} • ${modelState.maskedKey}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.textPrimary
                                 )
@@ -235,8 +243,8 @@ fun SettingsCenterScreen(
                         OutlinedTextField(
                             value = geminiKeyInput,
                             onValueChange = { geminiKeyInput = it },
-                            label = { Text(if (modelState.hasKey) "Update Gemini API Key" else "Enter Gemini API Key") },
-                            placeholder = { Text("AQ.... or AIza...") },
+                            label = { Text(if (modelState.hasKey) "Update API Key (Any Provider)" else "Enter Any AI API Key") },
+                            placeholder = { Text("AIza... / sk-... / gsk_... / sk-or-... / sk-ant-...") },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth().testTag("settings_gemini_key_input"),
@@ -305,6 +313,9 @@ fun SettingsCenterScreen(
                                 Text("Remove Key", color = palette.danger)
                             }
                         }
+
+                        Spacer(Modifier.height(12.dp))
+                        ApiKeyPortalLinksSection()
                     }
                 }
             }
@@ -874,6 +885,96 @@ fun SettingsCenterScreen(
                                 Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Reset App", color = palette.danger)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6b. Permanent Long-Term Memory Vault
+            if (matches("memory", "remember", "facts", "brain", "history", "profile")) {
+                item(key = "settings_long_term_memory_card") {
+                    V3SurfaceCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.Psychology, contentDescription = null, tint = palette.accentCyan)
+                                V3SectionHeader(title = "Permanent Memory")
+                            }
+                            V3StatusPill(label = "${memories.size} saved", color = palette.accent)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Jarvis automatically remembers key facts from every chat page and never forgets them across sessions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = memoryInput,
+                                onValueChange = { memoryInput = it },
+                                label = { Text("Add a memory fact") },
+                                placeholder = { Text("e.g., I prefer Bangla explanations") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("settings_memory_input"),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            Button(
+                                onClick = {
+                                    val clean = memoryInput.trim()
+                                    if (clean.isNotBlank()) {
+                                        onAddMemory(clean)
+                                        memoryInput = ""
+                                    }
+                                },
+                                enabled = memoryInput.trim().length >= 3,
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                modifier = Modifier.testTag("settings_add_memory_btn")
+                            ) {
+                                Text("Save")
+                            }
+                        }
+                        if (memories.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            memories.take(10).forEach { mem ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = mem.content,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.textPrimary
+                                        )
+                                        Text(
+                                            text = mem.category.replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textMuted
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteMemory(mem.id) }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete memory", tint = palette.danger)
+                                    }
+                                }
+                            }
+                            if (memories.size > 1) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = onClearMemories,
+                                    modifier = Modifier.fillMaxWidth().testTag("settings_clear_memories_btn")
+                                ) {
+                                    Text("Clear All Memories", color = palette.danger)
+                                }
                             }
                         }
                     }

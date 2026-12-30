@@ -10,6 +10,7 @@ import com.example.ai.ChatTurn
 import com.example.ai.DEFAULT_GEMINI_TIMEOUT_MS
 import com.example.ai.GeminiAiRepository
 import com.example.ai.JarvisAiDirectiveParser
+import com.example.ai.MemoryAndGreetingEngine
 import com.example.ai.PhoneticBanglaTransliterator
 import com.example.ai.SpeedMode
 import com.example.coding.CodingStudioController
@@ -17,7 +18,9 @@ import com.example.coding.StudioLanguage
 import com.example.data.local.ConversationDao
 import com.example.data.local.ConversationMessageEntity
 import com.example.data.local.ConversationSessionEntity
+import com.example.data.local.JarvisMemoryEntity
 import com.example.data.local.JarvisUserPreferences
+import com.example.data.local.MemoryDao
 import com.example.data.local.UserPreferencesRepository
 import com.example.model.AssistantPersonality
 import com.example.model.JarvisToolId
@@ -90,7 +93,9 @@ class ChatSessionController(
     private val onSpeakReply: (String) -> Unit,
     private val onBackgroundReply: (sessionId: Long, title: String, replyText: String, isError: Boolean) -> Unit,
     initialSessionId: Long? = null,
-    private val onExecuteAiDirectives: (List<AutomationStepSpec>) -> Unit = {}
+    private val onExecuteAiDirectives: (List<AutomationStepSpec>) -> Unit = {},
+    private val memoryDao: MemoryDao? = null,
+    private val onNewEmptySessionCreated: () -> Unit = {}
 ) {
     private val startSessionId = initialSessionId?.takeIf { it > 0L } ?: System.currentTimeMillis()
     private val _state = MutableStateFlow(ChatRuntimeState(activeSessionId = startSessionId))
@@ -252,7 +257,7 @@ class ChatSessionController(
         val id = nextMonotonicTimestamp()
         _activeSessionIdFlow.value = id
         onActiveSessionChanged(id)
-        val modelLabel = modelManager.state.value.activeModelDisplayName.ifBlank { "Gemini Auto" }
+        val modelLabel = modelManager.state.value.activeModelDisplayName.ifBlank { "Auto" }
         _state.value = _state.value.copy(
             activeSessionId = id,
             activeTool = tool,
@@ -263,14 +268,24 @@ class ChatSessionController(
             canRetryLastFailed = false,
             activeModelLabel = modelLabel
         )
+        onNewEmptySessionCreated()
         scope.launch(Dispatchers.IO) {
             prefsRepo.setLastActiveSessionId(id)
             val prefs = currentPrefs()
             if (prefs.saveChatHistory && !prefs.privacyStrictMode) {
+                val existingTitles = dao.getRecentSessionsSnapshot(50).map { it.title }.toSet()
+                val baseTitle = if (tool == JarvisToolId.GENERAL_ASSISTANT) "New Chat" else tool.title
+                val uniqueTitle = if (baseTitle !in existingTitles) {
+                    baseTitle
+                } else {
+                    var idx = 2
+                    while ("$baseTitle $idx" in existingTitles) idx++
+                    "$baseTitle $idx"
+                }
                 dao.upsertSession(
                     ConversationSessionEntity(
                         id = id,
-                        title = if (tool == JarvisToolId.GENERAL_ASSISTANT) "New Chat" else tool.title,
+                        title = uniqueTitle,
                         toolId = tool.id,
                         modelId = modelLabel
                     )
@@ -687,6 +702,38 @@ class ChatSessionController(
                 activeModelLabel = modelDisplayLabel
             )
 
+            val memoryContext = withContext(Dispatchers.IO) {
+                if (prefs.privacyStrictMode) {
+                    ""
+                } else {
+                    val savedMemories = runCatching {
+                        val existing = memoryDao?.getMemoriesSnapshot(100).orEmpty().toMutableList()
+                        val extracted = MemoryAndGreetingEngine.extractMemoriesFromUserMessage(req.prompt)
+                        for (fact in extracted) {
+                            if (!MemoryAndGreetingEngine.isDuplicateMemory(existing, fact.content)) {
+                                val entity = JarvisMemoryEntity(
+                                    category = fact.category,
+                                    content = fact.content,
+                                    sourceSessionId = sid
+                                )
+                                memoryDao?.insert(entity)
+                                existing.add(0, entity)
+                            }
+                        }
+                        existing
+                    }.getOrDefault(emptyList())
+                    val recentAcrossAll = runCatching {
+                        dao.getRecentMessagesAcrossAllSessions(60)
+                    }.getOrDefault(emptyList())
+                    MemoryAndGreetingEngine.buildMemoryContext(
+                        memories = savedMemories,
+                        currentSessionId = sid,
+                        recentAllMessages = recentAcrossAll,
+                        currentPrompt = req.prompt
+                    )
+                }
+            }
+
             val sysPrompt = aiRepo.buildSystemInstruction(
                 personality = prefs.personality,
                 language = prefs.language,
@@ -694,7 +741,8 @@ class ChatSessionController(
                 speedMode = prefs.speedMode,
                 masterPrompt = prefs.masterPrompt,
                 phoneticBanglaEnabled = prefs.phoneticBanglaModeEnabled,
-                autoVoiceSpeechEnabled = prefs.autoVoiceSpeechEnabled
+                autoVoiceSpeechEnabled = prefs.autoVoiceSpeechEnabled,
+                memoryContext = memoryContext
             )
 
             val buffer = StringBuilder()
@@ -712,7 +760,8 @@ class ChatSessionController(
                     imageBitmap = req.imageBitmap,
                     temperature = prefs.aiTemperature,
                     maxTokens = prefs.speedMode.maxTokens,
-                    timeoutMs = prefs.requestTimeoutSeconds.coerceIn(15, 120) * 1000
+                    timeoutMs = prefs.requestTimeoutSeconds.coerceIn(15, 120) * 1000,
+                    providerHint = modelManager.state.value.activeProviderType
                 ).collect { ev ->
                     when (ev) {
                         is AiStreamEvent.Delta -> {
@@ -889,8 +938,10 @@ class ChatSessionController(
         modelLabel: String
     ) {
         val existing = dao.getSessionById(sessionId)
-        val cleanTitle = fallbackTitle.lineSequence().firstOrNull().orEmpty().trim().take(42)
-            .ifBlank { tool.title }
+        val cleanTitle = MemoryAndGreetingEngine.generateSmartSessionTitle(
+            firstUserPrompt = fallbackTitle,
+            fallback = tool.title
+        )
         if (existing == null) {
             dao.upsertSession(
                 ConversationSessionEntity(
@@ -900,7 +951,11 @@ class ChatSessionController(
                     modelId = modelLabel
                 )
             )
-        } else if (existing.title == "New Chat" && cleanTitle.isNotBlank() && cleanTitle != "New Chat") {
+        } else if (
+            (existing.title == "New Chat" || existing.title.startsWith("New Chat ")) &&
+            cleanTitle.isNotBlank() &&
+            !cleanTitle.startsWith("New Chat")
+        ) {
             dao.updateTitleAndTouch(sessionId, cleanTitle, modelLabel)
         } else {
             dao.touchSession(sessionId, modelLabel)
